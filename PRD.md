@@ -1,0 +1,85 @@
+# PRD: Autonomous Hybrid-AI NetOps & Optical Self-Healing Module (HACK-Z 2026)
+
+## 1. Mission & Core Architecture
+- **Objective:** Build an out-of-band (parallel) autonomous network operations (NetOps) system that monitors optical transceiver diagnostics ($T_x/R_x$ optical power in dBm, CRC bit-error rates, packet loss, and latency) across a multi-tower topology, distinguishes physical fiber degradation from traffic congestion, and executes verified closed-loop recovery without slowing live customer traffic.
+- **Core Architectural Rule:** All modules communicate strictly through locked JSON telemetry contracts and deterministic Python control functions. **No module may block live packet flow or issue unverified raw router commands.**
+
+## 2. Locked JSON Telemetry Schema (`schema.py` / `telemetry_schema.json`)
+Every 1-second tick from `simulator.py` must conform to this exact contract across all 4 tracks:
+```json
+{
+  "timestamp": "2026-12-10T19:54:00Z",
+  "tick": 104,
+  "topology": {
+    "nodes": ["T1-CORE", "T2-NORTH", "T3-EAST", "T4-SOUTH"],
+    "links": [
+      {
+        "link_id": "L1-T1-T2",
+        "source": "T1-CORE",
+        "target": "T2-NORTH",
+        "role": "primary",
+        "status": "HEALTHY",
+        "tx_dbm": -1.8,
+        "rx_dbm": -3.2,
+        "crc_ber": 1e-12,
+        "latency_ms": 2.4,
+        "packet_loss_pct": 0.01,
+        "utilization_pct": 42.0
+      }
+    ]
+  },
+  "active_faults": [],
+  "routing_state": {
+    "active_path": "PRIMARY",
+    "qos_throttled": false
+  }
+}
+```
+
+## 3. Four-Track Module Specifications
+1. **Track 1 — Optical Topology Simulator (`simulator.py`):**
+   - 4-tower optical graph (`T1-CORE`, `T2-NORTH`, `T3-EAST`, `T4-SOUTH`) with primary and backup fiber links.
+   - 1-second continuous telemetry loop outputting valid JSON snapshots.
+   - Deterministic fault-state physics:
+     - **Healthy Baseline:** $T_x \approx -1.5\text{ dBm}$, $R_x \approx -3.0\text{ dBm}$, negligible CRC errors, $<0.05\%$ packet loss.
+     - **Clean Fiber Cut:** Sudden optical drop ($R_x \approx -40.0\text{ dBm}$), $100\%$ link loss on affected span.
+     - **Degraded / Bent Fiber:** Gradual/elevated attenuation ($R_x \approx -18\text{ to }-24\text{ dBm}$) + severe CRC bit-error rate spike ($>10^{-5}$) + rising packet loss.
+     - **Traffic Surge Only:** Healthy optical power ($T_x/R_x$ normal) + $>95\%$ utilization + queue drops and high latency.
+     - **Saturated Backup Edge Case:** Primary link fails while backup path is already at $92\%$ utilization (requires combined reroute + QoS policy without route flapping).
+
+2. **Track 2 — Two-Tier Hybrid AI Agent (`agent.py`):**
+   - **Tier 1 (Gemini Flash Fast Screener):** Sub-second anomaly classifier inspecting 1-second JSON telemetry ticks; stays silent during healthy steady-state and triggers Tier 2 immediately upon threshold breach.
+   - **Tier 2 (Claude Tool-Use Reasoner):** Diagnoses physical fiber fault vs. traffic congestion by correlating $T_x/R_x$ dBm and CRC BER against utilization. Calls only the 4 deterministic tools in `guardrails.py` and generates plain-English Root-Cause Analysis (RCA) dispatch cards.
+   - **Offline Demo Fallback:** Deterministic local rule/reasoning fallback if external API keys or venue Wi-Fi drop during live judging.
+
+3. **Track 3 — Deterministic Guardrails & Control Plane (`guardrails.py`):**
+   - Four mandatory control-plane functions:
+     1. `get_topology_health()` — validates current link metrics and available backup capacity.
+     2. `reroute_traffic(source, target, backup_link_id)` — shifts traffic cleanly to backup fiber path.
+     3. `apply_qos_policy(link_id, priority_mode)` — sheds non-critical bulk traffic when backup links exceed safe capacity (e.g., $92\%$ saturation).
+     4. `dispatch_field_alert(span_id, fault_type, rca_summary, crew_action)` — emits structured field work order (e.g., fiber splicing vs. connector cleaning vs. QoS capacity upgrade).
+   - **Hard Safety Interlocks:**
+     - **Dual-Path Lockout:** Rejects any action that would disable or overload both primary and backup paths simultaneously.
+     - **Post-Fix Math Verification & Auto-Rollback:** Verifies packet loss drops below `<1.0%` after remediation; automatically rolls back and escalates if verification fails.
+     - **Anti-Flapping Dampening:** Prevents oscillation when overlapping faults (bent fiber + traffic spike) occur simultaneously.
+
+4. **Track 4 — Command Center & Live Judge UI (`main.py` + Dashboard):**
+   - Real-time 1-second NOC dashboard with:
+     - Interactive 4-tower optical topology diagram with live link status colors (Healthy Green, Degraded Amber, Cut Red, Self-Healed Cyan).
+     - Live $T_x/R_x$ dBm gauges, CRC BER counters, and packet loss / latency sparklines.
+     - Streaming AI Brain Log showing Tier-1 screening -> Tier-2 tool calls -> Guardrail safety verification -> Post-fix $<1\%$ check.
+     - Plain-English RCA Field Dispatch Card panel.
+     - **4 Interactive Judge Fault Triggers:** `Snap Fiber`, `Bend Cable`, `Flood Traffic`, `Reset` (+ optional `Saturate Backup` toggle).
+
+## 4. Execution Gates & Definition of Done
+- **Phase 1 — 40% Foundation Gate (Target: Dec 11, 10:00 PM Checkpoint):**
+  - [ ] Locked JSON schema + validator tests passing.
+  - [ ] `simulator.py` streaming baseline + clean fiber cut + traffic surge.
+  - [ ] `agent.py` Tier-1 screening + Tier-2 tool definitions wired.
+  - [ ] `guardrails.py` 4 functions + dual-path lockout unit tests passing.
+  - [ ] `main.py` & UI polling 1-second telemetry with 4 interactive fault buttons.
+- **Phase 2 — 60% Live Sprint (Dec 12):**
+  - [ ] Bent-fiber & $92\%$-saturated backup edge cases active.
+  - [ ] Live Tier-2 Claude tool loop + $<1\%$ packet loss auto-rollback verified.
+  - [ ] Overlapping faults stress-tested with zero route flapping.
+  - [ ] All 4 mandatory judge scenarios (`Clean Fiber Snap`, `Traffic Surge Only`, `Degraded/Bent Fiber`, `Saturated Backup`) pass **5 consecutive runs** before Hour 10.5 code freeze.
