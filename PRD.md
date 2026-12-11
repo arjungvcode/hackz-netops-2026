@@ -71,6 +71,18 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
      - Plain-English RCA Field Dispatch Card panel.
      - **4 Interactive Judge Fault Triggers:** `Snap Fiber`, `Bend Cable`, `Flood Traffic`, `Reset` (+ optional `Saturate Backup` toggle).
 
+## 3A. Hybrid Decisions (Dec 11) — these override anything above that conflicts
+- **Source of truth:** this PRD and the locked schema. Ideas from the execution handbook are added only as listed here.
+- **Mesh:** `L1-T1-T2` (primary), `B1-T1-T2` (backup), `L2-T2-T3`, `L3-T2-T4` (primary), `L4-T3-T4`, `L5-T1-T4` (backup). Every span has an alternate path.
+- **Funnel:** Stage 0 local Python gate (healthy ticks cost nothing) → Tier 1 Gemini Flash (`gemini-3.5-flash-lite`; 2.5 Flash shut down Dec 1) → Tier 2 Claude (`claude-opus-5-5`) → offline rules if any call fails or no key is set.
+- **Capacity gate:** projected load on every backup hop must be `< 90%`, using the load actually moved. Above that, QoS bulk shedding must be applied first.
+- **Never reroute congestion:** a span with healthy optics is never rerouted.
+- **Verification:** 2 ticks after an action, if loss is `>= 1%` *and* the previous route would now be better, roll back. If the new route is better but still lossy, keep it and escalate. Never roll traffic back onto dead fiber.
+- **Anti-flapping:** max 2 mutations per link per incident; a failed path is never retried; primary is restored only after 15 healthy ticks.
+- **Privacy:** tower and link names are replaced with `NODE_nn` / `SPAN_nn` before any cloud call.
+- **Extra demo faults:** tower power failure (correlated into one work order), sabotaged backup (forces rollback), random compound "chaos", unsafe-AI-proposal refusal.
+- **Out of scope:** sector profiles, terminal console, random telemetry noise.
+
 ## 4. Execution Gates & Definition of Done
 - **Phase 1 — 40% Foundation Gate (Target: Dec 11, 10:00 PM Checkpoint):**
   - [ ] Locked JSON schema + validator tests passing.

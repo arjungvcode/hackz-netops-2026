@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optical NOC</title>
+<style>
+:root{--bg:#0a0f16;--panel:#111925;--line:#1f2b3b;--text:#dbe5f0;--dim:#8394a8;
+--HEALTHY:#35c26b;--DEGRADED:#f2b01e;--CUT:#f0524d;--CONGESTED:#ff7f32;--SELF_HEALED:#2fd0e0}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.4 system-ui,sans-serif;padding:12px}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+h1{font-size:18px;margin-right:auto}h2{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-bottom:8px}
+.badge{border:1px solid var(--line);border-radius:99px;padding:3px 10px;font-size:12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+button{background:var(--panel);color:var(--text);border:1px solid #33465f;border-radius:8px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+button:hover{background:#1a2636}button:focus-visible{outline:2px solid var(--SELF_HEALED);outline-offset:2px}
+button.extra{font-weight:400;color:var(--dim)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px}
+.kpi,section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.kpi span{color:var(--dim);font-size:12px}
+main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:10px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.col{display:flex;flex-direction:column;gap:10px;min-width:0}
+svg{width:100%;height:auto;display:block}
+.link{fill:none;stroke-width:5;stroke-linecap:round}.hit{fill:none;stroke:transparent;stroke-width:22;cursor:pointer}
+.link.CUT{stroke-dasharray:6 9}.link.sel{stroke-width:9}
+svg text{fill:var(--text);font-size:11px;pointer-events:none;text-anchor:middle;paint-order:stroke;stroke:var(--panel);stroke-width:4px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--dim)}.legend i{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:4px}
+.gauges{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.gauge b{display:block;font-size:18px;font-variant-numeric:tabular-nums}.gauge span{font-size:11px;color:var(--dim)}
+.meter{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.meter i{display:block;height:100%}
+.spark{height:44px;margin-top:4px}
+#log{height:330px;overflow:auto;font:12px/1.5 ui-monospace,Menlo,monospace}
+#log div{padding:2px 0;border-bottom:1px solid #17212f;overflow-wrap:anywhere}
+.warn{color:var(--DEGRADED)}.blocked{color:var(--CUT)}.ok{color:var(--HEALTHY)}
+.card{border-left:4px solid var(--SELF_HEALED);background:#0d141f;border-radius:6px;padding:8px 10px;margin-bottom:8px}
+.card strong{display:block}.card em{display:block;color:var(--dim);font-style:normal;margin-top:4px}
+#orders{max-height:260px;overflow:auto}
+pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;color:var(--dim)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Optical NOC &middot; Self-Healing Control</h1>
+  <span class="badge" id="mode">connecting</span>
+  <span class="badge" id="clock"></span>
+  <span class="badge" id="path"></span>
+</header>
+
+<nav class="bar" aria-label="Fault triggers">
+  <button data-fault="snap">Snap Fiber</button>
+  <button data-fault="bend">Bend Cable</button>
+  <button data-fault="flood">Flood Traffic</button>
+  <button data-fault="reset">Reset</button>
+  <button class="extra" data-fault="saturate_backup">Saturate Backup</button>
+  <button class="extra" data-fault="node_down">Tower Power Fail</button>
+  <button class="extra" data-fault="brownout">Sabotage Backup</button>
+  <button class="extra" data-fault="chaos">Chaos</button>
+  <button class="extra" data-fault="rogue">Unsafe AI Proposal</button>
+  <button class="extra" data-fault="repair">Crew Repairs</button>
+</nav>
+
+<div class="kpis">
+  <div class="kpi"><b id="k-loss">-</b><span>worst service loss</span></div>
+  <div class="kpi"><b id="k-mttr">-</b><span>last recovery time</span></div>
+  <div class="kpi"><b id="k-quiet">-</b><span>ticks needing no AI</span></div>
+  <div class="kpi"><b id="k-actions">-</b><span>actions executed</span></div>
+  <div class="kpi"><b id="k-blocked">-</b><span>unsafe actions blocked</span></div>
+  <div class="kpi"><b id="k-rollbacks">-</b><span>rollbacks</span></div>
+</div>
+
+<main>
+  <div class="col">
+    <section>
+      <h2>Topology <span id="site"></span></h2>
+      <svg id="map" viewBox="0 0 640 380" role="img" aria-label="Four tower optical topology"></svg>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section>
+      <h2 id="g-title">Link diagnostics</h2>
+      <div class="gauges" id="gauges"></div>
+      <h2 style="margin-top:10px">Packet loss and latency, last 60s</h2>
+      <svg class="spark" id="s-loss" viewBox="0 0 300 44" preserveAspectRatio="none" role="img" aria-label="Packet loss trend"></svg>
+      <svg class="spark" id="s-lat" viewBox="0 0 300 44" preserveAspectRatio="none" role="img" aria-label="Latency trend"></svg>
+    </section>
+  </div>
+  <div class="col">
+    <section><h2>AI brain log</h2><div id="log" aria-live="polite"></div></section>
+    <section><h2>Field dispatch cards</h2><div id="orders"></div></section>
+    <section><h2>Privacy shield: exactly what a cloud model receives</h2><pre id="outbound">Nothing sent yet.</pre></section>
+  </div>
+</main>
+
+<script>
+const NODES={"T1-CORE":[70,190],"T2-NORTH":[320,50],"T3-EAST":[570,190],"T4-SOUTH":[320,330]};
+// bend offsets separate the two parallel T1-T2 fibres
+const BEND={"L1-T1-T2":-42,"B1-T1-T2":42};
+const $=id=>document.getElementById(id);
+const NS="http://www.w3.org/2000/svg";
+const history={};
+let selected="L1-T1-T2", lastEvent=0, tick=null, status=null;
+
+function el(tag,attrs,text,parent){
+  const node=parent&&parent.namespaceURI===NS||["svg","path","circle","text","polyline"].includes(tag)
+    ?document.createElementNS(NS,tag):document.createElement(tag);
+  for(const k in attrs) node.setAttribute(k,attrs[k]);
+  if(text!=null) node.textContent=text;   // textContent only: model text is never parsed as HTML
+  if(parent) parent.appendChild(node);
+  return node;
+}
+
+function drawMap(){
+  const map=$("map"); map.replaceChildren();
+  const labels=[];
+  for(const link of tick.topology.links){
+    const [x1,y1]=NODES[link.source],[x2,y2]=NODES[link.target];
+    const len=Math.hypot(x2-x1,y2-y1), off=BEND[link.link_id]||0;
+    const cx=(x1+x2)/2-(y2-y1)/len*off*2, cy=(y1+y2)/2+(x2-x1)/len*off*2;
+    const d=`M${x1} ${y1} Q${cx} ${cy} ${x2} ${y2}`;
+    el("path",{d,class:`link ${link.status}${link.link_id===selected?" sel":""}`,stroke:`var(--${link.status})`},null,map);
+    el("path",{d,class:"hit","data-link":link.link_id},null,map);
+    // Label the curve midpoint; the dashed cross-links are labelled off-centre so they do not collide.
+    const t=link.link_id==="L5-T1-T4"?.5:link.link_id==="L2-T2-T3"?.45:.5, u=1-t;
+    labels.push([u*u*x1+2*u*t*cx+t*t*x2, u*u*y1+2*u*t*cy+t*t*y2, `${link.link_id.slice(0,2)} ${link.status} ${Math.round(link.utilization_pct)}%`]);
+  }
+  for(const [x,y,s] of labels) el("text",{x,y},s,map);
+  const dead=status?status.service.dead_nodes:[];
+  for(const name of tick.topology.nodes){
+    const [x,y]=NODES[name];
+    el("circle",{cx:x,cy:y,r:26,fill:"#0d141f","stroke-width":3,stroke:dead.includes(name)?"var(--CUT)":"#5b7394"},null,map);
+    el("text",{x,y:y+4},name.split("-")[0],map);
+    el("text",{x,y:y+42},name.split("-")[1]+(dead.includes(name)?" (DARK)":""),map);
+  }
+}
+
+function gauge(label,value,pct,colour){
+  const box=el("div",{class:"gauge"},null,$("gauges"));
+  el("span",{},label,box); el("b",{},value,box);
+  const bar=el("i",{},null,el("div",{class:"meter"},null,box));
+  bar.style.width=Math.max(2,Math.min(100,pct))+"%"; bar.style.background=`var(--${colour})`;
+}
+
+function drawGauges(){
+  const l=tick.topology.links.find(x=>x.link_id===selected);
+  $("g-title").textContent=`${selected} (${l.role}) ${l.status}. Click a link to switch.`;
+  $("gauges").replaceChildren();
+  const power=v=>(v+40)/40*100;
+  gauge("Tx power",l.tx_dbm.toFixed(1)+" dBm",power(l.tx_dbm),"HEALTHY");
+  gauge("Rx power",l.rx_dbm.toFixed(1)+" dBm",power(l.rx_dbm),l.rx_dbm<=-30?"CUT":l.rx_dbm<=-18?"DEGRADED":"HEALTHY");
+  gauge("CRC bit-error rate",l.crc_ber.toExponential(0),(Math.log10(l.crc_ber)+12)/12*100,l.crc_ber>1e-5?"CUT":"HEALTHY");
+  gauge("Packet loss",l.packet_loss_pct.toFixed(2)+" %",l.packet_loss_pct,l.packet_loss_pct>=1?"CUT":"HEALTHY");
+  gauge("Latency",l.latency_ms.toFixed(1)+" ms",l.latency_ms,l.latency_ms>20?"DEGRADED":"HEALTHY");
+  gauge("Utilisation",l.utilization_pct.toFixed(0)+" %",l.utilization_pct,l.utilization_pct>90?"CONGESTED":"HEALTHY");
+}
+
+function spark(id,values,max,colour){
+  const points=values.map((v,i)=>`${i*5},${42-Math.min(v,max)/max*40}`).join(" ");
+  $(id).replaceChildren();
+  el("polyline",{points,fill:"none",stroke:`var(--${colour})`,"stroke-width":2},null,$(id));
+}
+
+function drawStatus(){
+  const s=status.stats;
+  $("mode").textContent=status.mode;
+  $("k-loss").textContent=status.service.worst_loss_pct+"%";
+  $("k-loss").className=status.service.worst_loss_pct>=1?"blocked":"ok";
+  $("k-mttr").textContent=s.last_recovery_ticks==null?"-":s.last_recovery_ticks+"s";
+  $("k-quiet").textContent=s.ticks?Math.round((1-s.escalations/s.ticks)*100)+"%":"-";
+  $("k-actions").textContent=s.actions;
+  $("k-blocked").textContent=s.blocked;
+  $("k-rollbacks").textContent=s.rollbacks;
+  $("site").textContent=status.service.dead_nodes.length?`- site dark: ${status.service.dead_nodes.join(", ")}`:"";
+
+  const log=$("log"), fresh=status.events.filter(e=>e.id>lastEvent);
+  for(const e of fresh) el("div",{class:e.level},`${String(e.tick).padStart(4," ")}s  ${e.stage.padEnd(8)} ${e.message}`,log);
+  if(fresh.length){lastEvent=fresh[fresh.length-1].id; log.scrollTop=log.scrollHeight;}
+  while(log.children.length>200) log.firstChild.remove();
+
+  const orders=$("orders"); orders.replaceChildren();
+  if(!status.alerts.length) el("span",{class:"ok"},"No open work orders.",orders);
+  for(const a of [...status.alerts].reverse()){
+    const card=el("div",{class:"card"},null,orders);
+    el("strong",{},`${a.order_id}  ${a.fault_type.replaceAll("_"," ")} at ${a.span_id}`,card);
+    el("div",{},a.rca_summary,card);
+    el("em",{},"Crew action: "+a.crew_action,card);
+  }
+  $("outbound").textContent=status.outbound?JSON.stringify(status.outbound):"Nothing sent yet.";
+}
+
+async function poll(){
+  try{
+    [tick,status]=await Promise.all(["/api/telemetry","/api/events"].map(u=>fetch(u).then(r=>r.json())));
+    $("clock").textContent=`tick ${tick.tick} ${tick.timestamp}`;
+    $("path").textContent=`path ${tick.routing_state.active_path}${tick.routing_state.qos_throttled?" + QoS":""}`;
+    for(const l of tick.topology.links){
+      const h=history[l.link_id]||(history[l.link_id]={loss:[],lat:[],at:0});
+      if(h.at!==tick.tick){h.at=tick.tick; h.loss.push(l.packet_loss_pct); h.lat.push(l.latency_ms); h.loss=h.loss.slice(-60); h.lat=h.lat.slice(-60);}
+    }
+    drawMap(); drawGauges(); drawStatus();
+    spark("s-loss",history[selected].loss,10,"CUT");
+    spark("s-lat",history[selected].lat,60,"DEGRADED");
+  }catch(error){
+    $("mode").textContent="server unreachable";
+  }
+}
+
+$("map").addEventListener("click",e=>{if(e.target.dataset.link){selected=e.target.dataset.link;poll();}});
+document.querySelector(".bar").addEventListener("click",async e=>{
+  const fault=e.target.dataset.fault;
+  if(!fault) return;
+  await fetch("/api/inject",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fault})});
+  if(fault==="reset"){for(const k in history) delete history[k]; $("log").replaceChildren();}
+  poll();
+});
+for(const [name,key] of [["Healthy","HEALTHY"],["Degraded","DEGRADED"],["Cut","CUT"],["Congested","CONGESTED"],["Self-healed","SELF_HEALED"]]){
+  const item=el("span",{},null,$("legend"));
+  el("i",{style:`background:var(--${key})`},null,item); item.append(name);
+}
+poll(); setInterval(poll,1000);
+</script>
+</body>
+</html>

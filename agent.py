@@ -1,0 +1,320 @@
+"""Track 2: three-stage funnel.
+
+Stage 0  local Python gate: healthy ticks cost nothing.
+Tier 1   Gemini Flash names the kind of anomaly.
+Tier 2   Claude diagnoses and calls the four guardrail tools.
+Fallback offline rules, used with no API key or when any call fails.
+
+Cloud models only ever see NODE_nn / SPAN_nn aliases.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from typing import Any, Callable, List, Optional, Tuple
+
+from guardrails import ALERT_TYPES, CAPACITY_LIMIT_PCT, QOS_MODES, SPANS, SPECS, Guardrails
+from simulator import LINKS, NODES
+
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+DEBOUNCE_TICKS = 2  # one bad sample is noise, two in a row is an incident
+MAX_TOOL_ROUNDS = 6
+
+Step = Tuple[str, dict]
+
+
+# ----- privacy shield ------------------------------------------------------
+
+_ALIASES = {spec["link_id"]: f"SPAN_{i:02d}" for i, spec in enumerate(LINKS, 1)}
+_ALIASES.update({node: f"NODE_{i:02d}" for i, node in enumerate(NODES, 1)})
+
+
+def _swap(value: Any, table: dict) -> Any:
+    if isinstance(value, str):
+        for old, new in table.items():
+            value = value.replace(old, new)
+        return value
+    if isinstance(value, dict):
+        return {_swap(k, table): _swap(v, table) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_swap(v, table) for v in value]
+    return value
+
+
+def scrub(value: Any) -> Any:
+    return _swap(value, _ALIASES)
+
+
+def unscrub(value: Any) -> Any:
+    return _swap(value, {alias: real for real, alias in _ALIASES.items()})
+
+
+# ----- stage 0 and the offline brain ---------------------------------------
+
+
+def anomalies(tick: dict) -> List[dict]:
+    return [
+        l for l in tick["topology"]["links"]
+        if l["packet_loss_pct"] >= 1.0 or l["rx_dbm"] <= -18.0 or l["crc_ber"] > 1e-5 or l["utilization_pct"] > 95.0
+    ]
+
+
+def _alert(span_id: str, fault_type: str, rca: str, crew: str) -> Step:
+    return "dispatch_field_alert", {"span_id": span_id, "fault_type": fault_type, "rca_summary": rca, "crew_action": crew}
+
+
+def _reroute_steps(span: str, health: dict) -> List[Step]:
+    info = health["spans"][span]
+    if info["pending_verification"] or (info["current_route"] and info["loss_pct"] < 1.0):
+        return []
+    keep = 1 - health["qos_sheds_share"]
+    for option in info["alternates"]:  # shortest first
+        if not option["usable"]:
+            continue
+        hot = [h for h, load in option["projected_load_pct"].items() if load >= CAPACITY_LIMIT_PCT]
+        if any(option["projected_load_pct"][h] * keep >= CAPACITY_LIMIT_PCT for h in hot):
+            continue
+        shed = [("apply_qos_policy", {"link_id": h, "priority_mode": "CRITICAL_FIRST"}) for h in hot]
+        spec = SPECS[span]
+        move = {"source": spec["source"], "target": spec["target"], "backup_link_id": option["backup_link_id"]}
+        return shed + [("reroute_traffic", move)]
+    return [_alert(span, "ESCALATION", f"No safe alternate path remains for {span}.", "NOC engineer: manual recovery.")]
+
+
+def rules_plan(health: dict) -> List[Step]:
+    """Deterministic diagnosis. Returns only the actions still needed."""
+    plan: List[Step] = []
+    dead = health["dead_nodes"]
+    for node in dead:
+        dark = [l["link_id"] for l in health["links"] if node in (l["source"], l["target"])]
+        plan.append(_alert(
+            node, "NODE_POWER_FAILURE",
+            f"All {len(dark)} fibres into {node} went dark together ({', '.join(dark)}). "
+            "Separate cuts at the same instant are very unlikely, so the site has lost power.",
+            "ONE power crew to the site. Do not send splicing crews.",
+        ))
+    for link in health["links"]:
+        link_id, rx, ber = link["link_id"], link["rx_dbm"], link["crc_ber"]
+        if link["source"] in dead or link["target"] in dead:
+            continue
+        if link["status"] == "CUT" or rx <= -18.0 or ber > 1e-5:
+            if link_id in SPANS:
+                plan += _reroute_steps(link_id, health)
+            if link["status"] == "CUT":
+                plan.append(_alert(
+                    link_id, "FIBER_CUT", f"{link_id}: receive power {rx} dBm, no light arriving. Physical cut.",
+                    "Splicing crew with OTDR to locate and splice the break.",
+                ))
+            else:
+                plan.append(_alert(
+                    link_id, "BENT_FIBER",
+                    f"{link_id}: receive power {rx} dBm and bit-error rate {ber:.0e} while transmit power is normal. "
+                    "Light is leaking from a bend or dirty connector, not a traffic problem.",
+                    "Inspect for tight bends, clean connectors.",
+                ))
+        else:
+            if link_id in SPANS:
+                plan += _reroute_steps(link_id, health) if health["spans"][link_id]["current_route"] else []
+            if link["utilization_pct"] > 95.0 and link_id not in health["qos_active"]:
+                plan.append(("apply_qos_policy", {"link_id": link_id, "priority_mode": "CRITICAL_FIRST"}))
+                plan.append(_alert(
+                    link_id, "CONGESTION",
+                    f"{link_id}: optics healthy ({rx} dBm) but {link['utilization_pct']}% utilised. "
+                    "This is traffic, not fibre.",
+                    "No truck roll. Plan a capacity upgrade.",
+                ))
+    return plan
+
+
+# ----- cloud models ----------------------------------------------------------
+
+
+def _tool(name: str, description: str, properties: dict) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        },
+    }
+
+
+_TEXT = {"type": "string"}
+TOOLS = [
+    _tool("get_topology_health", "Current link metrics, safe alternate paths and projected loads.", {}),
+    _tool("reroute_traffic", "Move a primary span's traffic to an alternate path starting at backup_link_id.",
+          {"source": _TEXT, "target": _TEXT, "backup_link_id": _TEXT}),
+    _tool("apply_qos_policy", "Shed bulk traffic on one link so critical traffic gets through.",
+          {"link_id": _TEXT, "priority_mode": {"type": "string", "enum": list(QOS_MODES)}}),
+    _tool("dispatch_field_alert", "Open a field work order with a plain-English root cause.",
+          {"span_id": _TEXT, "fault_type": {"type": "string", "enum": list(ALERT_TYPES)},
+           "rca_summary": _TEXT, "crew_action": _TEXT}),
+]
+
+SYSTEM_PROMPT = (
+    "You are a network operations engineer for an optical transport network. Call get_topology_health first. "
+    "Tell physical faults (low receive power or high bit-error rate) from congestion (healthy optics, high "
+    "utilisation): reroute physical faults, apply QoS to congestion, never reroute congestion. If a backup would "
+    "reach the capacity limit, apply QoS on it before rerouting. If every link into one site is dark, treat it as "
+    "one power failure. Open one work order per root cause, written so a field technician understands it. "
+    "Guardrails may refuse a call; read the reason and adapt. Finish with a one-sentence diagnosis."
+)
+
+
+def gemini_from_env() -> Optional[Callable[[str], str]]:
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        return None
+
+    def ask(prompt: str) -> str:
+        request = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            data=json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
+            }).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        )
+        with urllib.request.urlopen(request, timeout=4) as response:
+            return json.load(response)["candidates"][0]["content"]["parts"][0]["text"]
+
+    return ask
+
+
+def claude_from_env():
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        return None
+    try:
+        import anthropic
+    except ImportError:
+        return None
+    return anthropic.Anthropic(timeout=15.0, max_retries=0)
+
+
+# ----- the agent -------------------------------------------------------------
+
+
+class Agent:
+    def __init__(self, guard: Guardrails, gemini: Optional[Callable] = None, claude: Any = None) -> None:
+        self.guard, self.gemini, self.claude = guard, gemini, claude
+        self.reset()
+
+    @property
+    def mode(self) -> str:
+        names = [n for n, on in (("Gemini", self.gemini), ("Claude", self.claude)) if on]
+        return "LIVE: " + " + ".join(names) if names else "OFFLINE rules"
+
+    def reset(self) -> None:
+        self.stats = {"ticks": 0, "escalations": 0, "model_calls": 0, "fallbacks": 0}
+        self.last_outbound: Optional[dict] = None
+        self._streak = 0
+        self._done: set = set()
+
+    def observe(self, tick: dict) -> None:
+        self.stats["ticks"] += 1
+        bad = anomalies(tick)
+        if not bad:
+            self._streak = 0
+            self._done.clear()
+            return
+        self._streak += 1
+        if self._streak < DEBOUNCE_TICKS:
+            return
+        plan = self._new_steps()
+        if not plan:
+            return
+
+        self.stats["escalations"] += 1
+        names = ", ".join(f"{l['link_id']} ({l['status']})" for l in bad)
+        self.guard.log("GATE", f"Threshold breach held {DEBOUNCE_TICKS}s: {names}", "warn")
+        self.last_outbound = scrub({"tick": tick["tick"], "anomalous_links": bad})
+        self._triage()
+        if self.claude:
+            try:
+                self._claude_loop()
+            except Exception as error:  # a live demo must survive any API failure
+                self.stats["fallbacks"] += 1
+                self.guard.log("TIER2", f"Claude unavailable ({type(error).__name__}). Using offline rules.", "warn")
+        # Offline path, and the safety net for anything a model left undone.
+        for name, args in self._new_steps():
+            self._done.add(self._signature(name, args))
+            self._call("RULES", name, args)
+
+    def _signature(self, name: str, args: dict) -> str:
+        parts = [name] + [str(args[k]) for k in ("source", "target", "backup_link_id", "link_id", "span_id", "fault_type") if k in args]
+        if name == "reroute_traffic":
+            spans = self.guard.get_topology_health()["spans"]
+            parts += [str((s["current_route"], s["failed_attempts"])) for s in spans.values()]
+        return "|".join(parts)
+
+    def _new_steps(self) -> List[Step]:
+        with self.guard.lock:
+            plan = rules_plan(self.guard.get_topology_health())
+            return [(n, a) for n, a in plan if self._signature(n, a) not in self._done]
+
+    def _call(self, stage: str, name: str, args: dict) -> dict:
+        shown = ", ".join(str(v) for k, v in args.items() if k not in ("rca_summary", "crew_action"))
+        self.guard.log(stage, f"{name}({shown})")
+        return getattr(self.guard, name)(**args)
+
+    def _triage(self) -> None:
+        if not self.gemini:
+            return
+        prompt = (
+            "Classify this optical telemetry anomaly. Reply as JSON "
+            '{"class": "fiber_cut|degraded_fiber|congestion|site_power|mixed", "reason": "<one sentence>"}\n'
+            + json.dumps(self.last_outbound)
+        )
+        try:
+            self.stats["model_calls"] += 1
+            verdict = json.loads(self.gemini(prompt))
+            self.guard.log("TIER1", unscrub(f"{verdict['class']}: {verdict['reason']}"))
+        except Exception as error:
+            self.stats["fallbacks"] += 1
+            self.guard.log("TIER1", f"Gemini unavailable ({type(error).__name__}). Continuing.", "warn")
+
+    def _claude_loop(self) -> None:
+        messages: list = [{"role": "user", "content": "Anomaly detected:\n" + json.dumps(self.last_outbound)}]
+        for _ in range(MAX_TOOL_ROUNDS):
+            self.stats["model_calls"] += 1
+            response = self.claude.beta.messages.create(
+                model=CLAUDE_MODEL,
+                max_tokens=4000,
+                system=SYSTEM_PROMPT,
+                tools=TOOLS,
+                tool_choice={"type": "auto"},
+                messages=messages,
+                output_config={"effort": "low"},
+                betas=["server-side-fallback-2026-07-01"],
+                extra_body={"fallbacks": "default"},
+            )
+            if response.stop_reason == "refusal":
+                raise RuntimeError("refusal")
+            for block in response.content:
+                if block.type == "text" and block.text.strip():
+                    self.guard.log("TIER2", unscrub(block.text.strip())[:600])
+            if response.stop_reason != "tool_use":
+                return
+            messages.append({"role": "assistant", "content": response.content})
+            results = []
+            for block in response.content:
+                if block.type != "tool_use":
+                    continue
+                try:
+                    outcome = self._call("TIER2", block.name, unscrub(block.input)) if any(
+                        t["name"] == block.name for t in TOOLS) else {"ok": False, "detail": "unknown tool"}
+                except TypeError as error:
+                    outcome = {"ok": False, "detail": f"bad arguments: {error}"}
+                results.append({
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": json.dumps(scrub(outcome)),
+                    "is_error": outcome.get("ok") is False,
+                })
+            messages.append({"role": "user", "content": results})

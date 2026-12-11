@@ -24,6 +24,8 @@ LINKS: Tuple[Dict[str, str], ...] = (
     {"link_id": "B1-T1-T2", "source": "T1-CORE", "target": "T2-NORTH", "role": "backup"},
     {"link_id": "L2-T2-T3", "source": "T2-NORTH", "target": "T3-EAST", "role": "primary"},
     {"link_id": "L3-T2-T4", "source": "T2-NORTH", "target": "T4-SOUTH", "role": "primary"},
+    {"link_id": "L4-T3-T4", "source": "T3-EAST", "target": "T4-SOUTH", "role": "backup"},
+    {"link_id": "L5-T1-T4", "source": "T1-CORE", "target": "T4-SOUTH", "role": "backup"},
 )
 
 DEFAULT_FAULT_LINK = "L1-T1-T2"
@@ -59,7 +61,11 @@ SURGE_LATENCY_MS = 48.0
 SATURATED_UTIL_PCT = 92.0
 BACKUP_SATURATION_THRESHOLD_PCT = 90.0
 
-FAULT_NAMES = ("snap", "bend", "flood", "saturate_backup", "reset")
+# QoS sheds this share of a link's load (best-effort bulk traffic).
+BULK_TRAFFIC_SHARE = 0.4
+
+FAULT_NAMES = ("snap", "bend", "flood", "saturate_backup", "node_down", "brownout", "reset")
+DEFAULT_DEAD_NODE = "T4-SOUTH"
 START_TIME = datetime(2026, 12, 10, 19, 54, 0, tzinfo=timezone.utc)
 
 
@@ -69,9 +75,11 @@ def _lerp(start: float, end: float, progress: float) -> float:
 
 @dataclass
 class _LinkState:
-    fault: Optional[str] = None  # "cut" | "bent" | "surge" | None
-    age: int = 0  # ticks since the current fault was injected
-    util_pct: float = HEALTHY_UTIL_PCT
+    fault: Optional[str] = None  # physical: "cut" | "bent" | None
+    age: int = 0  # ticks since the current physical fault was injected
+    util_pct: float = HEALTHY_UTIL_PCT  # the link's own offered load
+    surge: bool = False
+    latent: bool = False  # brownout: degrades only once rerouted traffic lands on it
 
 
 class Simulator:
@@ -85,35 +93,42 @@ class Simulator:
 
     # ----- fault injection -------------------------------------------------
 
-    def inject(self, fault: str, link_id: Optional[str] = None) -> None:
-        """Apply a judge fault trigger.
+    def inject(self, fault: str, target: Optional[str] = None) -> None:
+        """Apply a judge fault trigger. ``target`` is a link id (node name for ``node_down``).
 
-        ``snap``, ``bend`` and ``flood`` default to the primary span L1.
-        ``saturate_backup`` defaults to the backup span B1.
-        ``reset`` clears every fault and restores baseline utilisation.
+        ``snap``, ``bend`` and ``flood`` default to the primary span L1,
+        ``saturate_backup`` and ``brownout`` to the backup span B1.
+        ``reset`` clears every fault, reroute and QoS policy.
         """
         if fault not in FAULT_NAMES:
             raise ValueError(f"unknown fault {fault!r}; expected one of {FAULT_NAMES}")
         if fault == "reset":
             self.reset()
-            return
-        if fault == "saturate_backup":
-            self._require(link_id or DEFAULT_BACKUP_LINK).util_pct = SATURATED_UTIL_PCT
-            return
-
-        state = self._require(link_id or DEFAULT_FAULT_LINK)
-        state.age = 0
-        if fault == "snap":
-            state.fault = "cut"
-        elif fault == "bend":
-            state.fault = "bent"
+        elif fault == "saturate_backup":
+            self._require(target or DEFAULT_BACKUP_LINK).util_pct = SATURATED_UTIL_PCT
+        elif fault == "brownout":
+            self._require(target or DEFAULT_BACKUP_LINK).latent = True
+        elif fault == "node_down":
+            node = target or DEFAULT_DEAD_NODE
+            if node not in NODES:
+                raise ValueError(f"unknown node {node!r}")
+            for spec in LINKS:
+                if node in (spec["source"], spec["target"]):
+                    self.inject("snap", spec["link_id"])
         elif fault == "flood":
-            state.fault = "surge"
+            state = self._require(target or DEFAULT_FAULT_LINK)
+            state.surge = True
             state.util_pct = SURGE_UTIL_PCT
+        else:
+            state = self._require(target or DEFAULT_FAULT_LINK)
+            state.age = 0
+            state.fault = "cut" if fault == "snap" else "bent"
 
     def reset(self) -> None:
-        """Clear all faults. The tick counter keeps running."""
+        """Clear all faults and routing changes. The tick counter keeps running."""
         self._state = {spec["link_id"]: _LinkState() for spec in LINKS}
+        self.routes: Dict[str, List[str]] = {}  # rerouted span -> link ids now carrying it
+        self.qos: set = set()  # link ids shedding bulk traffic
 
     def _require(self, link_id: str) -> _LinkState:
         if link_id not in self._state:
@@ -122,80 +137,116 @@ class Simulator:
 
     # ----- telemetry -------------------------------------------------------
 
-    def tick(self) -> dict:
-        """Advance one second and return a contract-conformant snapshot."""
-        self.tick_no += 1
-        links: List[dict] = []
-        active_faults: List[dict] = []
+    def offered_load(self, link_id: str) -> float:
+        """Load on a link before QoS: its own traffic plus anything rerouted onto it."""
+        own = 0.0 if link_id in self.routes else self._state[link_id].util_pct
+        moved = sum(self._state[span].util_pct for span, path in self.routes.items() if link_id in path)
+        return own + moved
 
-        for spec in LINKS:
-            link_id = spec["link_id"]
-            state = self._state[link_id]
-            if state.fault is not None:
-                state.age += 1
-            link = self._link_metrics(spec, state)
-            links.append(link)
+    def own_load(self, link_id: str) -> float:
+        return self._require(link_id).util_pct
 
-            if state.fault == "cut":
-                active_faults.append({"link_id": link_id, "fault_type": "FIBER_CUT"})
-            elif state.fault == "bent":
-                active_faults.append({"link_id": link_id, "fault_type": "FIBER_DEGRADATION"})
-            elif state.fault == "surge":
-                active_faults.append({"link_id": link_id, "fault_type": "TRAFFIC_SURGE"})
-            if spec["role"] == "backup" and state.util_pct >= BACKUP_SATURATION_THRESHOLD_PCT:
-                active_faults.append({"link_id": link_id, "fault_type": "BACKUP_SATURATED"})
-
+    def physical_metrics(self, link_id: str) -> dict:
+        """The fibre's own condition, ignoring where traffic is routed."""
+        state = self._require(link_id)
+        status = "CUT" if state.fault == "cut" else "OK"
+        bent = state.fault == "bent"
         return {
-            "timestamp": (self._start + timedelta(seconds=self.tick_no - 1)).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            ),
-            "tick": self.tick_no,
-            "topology": {"nodes": list(NODES), "links": links},
-            "active_faults": active_faults,
-            # Routing is owned by guardrails.py; the simulator reports the default path.
-            "routing_state": {"active_path": "PRIMARY", "qos_throttled": False},
+            "status": status,
+            "rx_dbm": CUT_RX_DBM if status == "CUT" else BENT_TARGET_RX_DBM if bent else HEALTHY_RX_DBM,
+            "crc_ber": BENT_CRC_BER if bent else HEALTHY_CRC_BER,
         }
 
-    @staticmethod
-    def _link_metrics(spec: Dict[str, str], state: _LinkState) -> dict:
-        tx = HEALTHY_TX_DBM
-        rx = HEALTHY_RX_DBM
-        ber = HEALTHY_CRC_BER
-        latency = HEALTHY_LATENCY_MS
-        loss = HEALTHY_LOSS_PCT
-        status = "HEALTHY"
+    def repair(self) -> None:
+        """Field crews fix every fault. Routing and QoS stay until guardrails restore them."""
+        self._state = {spec["link_id"]: _LinkState() for spec in LINKS}
 
-        if state.fault == "cut":
-            rx = CUT_RX_DBM
-            ber = CUT_CRC_BER
-            latency = CUT_LATENCY_MS
-            loss = CUT_LOSS_PCT
+    def link_metrics(self, link_id: str) -> dict:
+        """Current metrics for one link, without advancing time."""
+        spec = next(s for s in LINKS if s["link_id"] == link_id)
+        state = self._require(link_id)
+        load = self.offered_load(link_id)
+        if link_id in self.qos:
+            load *= 1 - BULK_TRAFFIC_SHARE
+        carrying = any(link_id in path for path in self.routes.values())
+        fault = state.fault or ("bent" if state.latent and carrying else None)
+
+        rx, ber = HEALTHY_RX_DBM, HEALTHY_CRC_BER
+        latency, loss = HEALTHY_LATENCY_MS, HEALTHY_LOSS_PCT
+        status = "SELF_HEALED" if carrying or link_id in self.qos else "HEALTHY"
+
+        if fault == "cut":
+            rx, ber = CUT_RX_DBM, CUT_CRC_BER
+            latency, loss = CUT_LATENCY_MS, CUT_LOSS_PCT
             status = "CUT"
-        elif state.fault == "bent":
-            progress = min(state.age / BENT_RAMP_TICKS, 1.0)
+        elif fault == "bent":
+            latent = state.fault is None
+            progress = 1.0 if latent else min(state.age / BENT_RAMP_TICKS, 1.0)
             rx = _lerp(HEALTHY_RX_DBM, BENT_TARGET_RX_DBM, progress)
             ber = _lerp(HEALTHY_CRC_BER, BENT_CRC_BER, progress)
             latency = _lerp(HEALTHY_LATENCY_MS, BENT_LATENCY_MS, progress)
-            loss = _lerp(HEALTHY_LOSS_PCT, BENT_LOSS_PCT, progress)
+            loss = _lerp(HEALTHY_LOSS_PCT, BENT_LOSS_PCT * (2 if latent else 1), progress)
             status = "DEGRADED"
-        elif state.fault == "surge":
-            loss = SURGE_LOSS_PCT
-            latency = SURGE_LATENCY_MS
-            status = "CONGESTED"
+
+        # Queue overflow: a surge, or rerouted traffic pushing the link past 95%.
+        if fault != "cut" and load > 95.0:
+            overflow = max(SURGE_LOSS_PCT, (load - 100.0) / load * 100.0)
+            loss = max(loss, overflow)
+            latency = max(latency, SURGE_LATENCY_MS)
+            if status != "DEGRADED":
+                status = "CONGESTED"
 
         return {
-            "link_id": spec["link_id"],
+            "link_id": link_id,
             "source": spec["source"],
             "target": spec["target"],
             "role": spec["role"],
             "status": status,
-            "tx_dbm": round(tx, 4),
+            "tx_dbm": HEALTHY_TX_DBM,
             "rx_dbm": round(rx, 4),
             "crc_ber": ber,
             "latency_ms": round(latency, 4),
             "packet_loss_pct": round(loss, 4),
-            "utilization_pct": round(state.util_pct, 4),
+            "utilization_pct": round(min(load, 100.0), 4),
         }
+
+    def snapshot(self) -> dict:
+        """Contract-conformant view of the current state, without advancing time."""
+        links = [self.link_metrics(spec["link_id"]) for spec in LINKS]
+        active_faults: List[dict] = []
+        for spec in LINKS:
+            link_id = spec["link_id"]
+            state = self._state[link_id]
+            found = []
+            if state.fault == "cut":
+                found.append("FIBER_CUT")
+            elif state.fault == "bent":
+                found.append("FIBER_DEGRADATION")
+            if state.surge:
+                found.append("TRAFFIC_SURGE")
+            if spec["role"] == "backup" and state.util_pct >= BACKUP_SATURATION_THRESHOLD_PCT:
+                found.append("BACKUP_SATURATED")
+            active_faults += [{"link_id": link_id, "fault_type": f} for f in found]
+
+        stamp = self._start + timedelta(seconds=max(self.tick_no - 1, 0))
+        return {
+            "timestamp": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tick": self.tick_no,
+            "topology": {"nodes": list(NODES), "links": links},
+            "active_faults": active_faults,
+            "routing_state": {
+                "active_path": "BACKUP" if self.routes else "PRIMARY",
+                "qos_throttled": bool(self.qos),
+            },
+        }
+
+    def tick(self) -> dict:
+        """Advance one second and return a contract-conformant snapshot."""
+        self.tick_no += 1
+        for state in self._state.values():
+            if state.fault is not None:
+                state.age += 1
+        return self.snapshot()
 
     def stream(
         self,
