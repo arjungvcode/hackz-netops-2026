@@ -27,6 +27,7 @@ def flags(faults, ticks=20, agent=None):
     ([("bend", None)], {f"{L1}: BEND_GRAY_FAILURE"}),
     ([("flood", None)], {f"{L1}: CONGESTION_SURGE"}),
     ([("node_down", None)], {f"{link}: NODE_POWER_FAILURE" for link in T4_LINKS}),
+    ([("node_down", "T3-EAST")], {"L2-T2-T3: NODE_POWER_FAILURE", "L4-T3-T4: NODE_POWER_FAILURE"}),
     ([("brownout", None), ("snap", None)], {f"{L1}: FIBER_CUT", "B1-T1-T2: BEND_GRAY_FAILURE"}),
 ])
 def test_labels_match_simulator_faults_and_are_logged_once(faults, expected):

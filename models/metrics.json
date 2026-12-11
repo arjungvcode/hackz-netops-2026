@@ -12,15 +12,15 @@
     "NODE_POWER_FAILURE"
   ],
   "feature_importances": {
-    "peer_dark_links": 0.2811,
-    "utilization_pct": 0.2381,
-    "packet_loss_pct": 0.1688,
-    "rx_dbm": 0.1652,
-    "tx_rx_gap_db": 0.0794,
-    "log10_ber": 0.0446,
-    "rx_slope_3s": 0.0176,
-    "util_delta_3s": 0.0031,
-    "ber_log_delta_3s": 0.0018,
-    "tx_dbm": 0.0004
+    "site_dark": 0.2837,
+    "utilization_pct": 0.2537,
+    "packet_loss_pct": 0.1651,
+    "rx_dbm": 0.1247,
+    "tx_rx_gap_db": 0.0972,
+    "rx_slope_3s": 0.0381,
+    "log10_ber": 0.0338,
+    "util_delta_3s": 0.0026,
+    "ber_log_delta_3s": 0.0008,
+    "tx_dbm": 0.0005
   }
 }

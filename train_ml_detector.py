@@ -32,7 +32,7 @@ FEATURE_NAMES = [
     "rx_slope_3s",
     "ber_log_delta_3s",
     "util_delta_3s",
-    "peer_dark_links",
+    "site_dark",
 ]
 
 
@@ -46,7 +46,7 @@ def _make_sample(
     rx_slope: float,
     ber_delta: float,
     util_delta: float,
-    peer_dark: int,
+    site_dark: int,
 ) -> list[float]:
     ber_clamped = max(1e-12, min(1.0, ber))
     return [
@@ -59,17 +59,17 @@ def _make_sample(
         rx_slope,
         ber_delta,
         util_delta,
-        float(peer_dark),
+        float(site_dark),
     ]
 
 
-def _dark_link(rng: np.random.Generator, peer_dark: int) -> list[float]:
-    """One dark link. Cut and tower blackout differ only in peer_dark, or the model learns noise."""
+def _dark_link(rng: np.random.Generator, site_dark: int) -> list[float]:
+    """One dark link. Cut and tower blackout differ only in site_dark, or the model learns noise."""
     return _make_sample(
         rng, rng.normal(-1.5, 0.2), rng.uniform(-42.0, -32.0), rng.uniform(0.2, 1.0),
         100.0 if rng.random() < 0.5 else rng.uniform(95.0, 100.0), rng.uniform(0.0, 42.0),
         rng.uniform(-38.0, -18.0) if rng.random() < 0.6 else rng.normal(0, 0.2),  # onset, or already dark
-        rng.uniform(8.0, 12.0) if rng.random() < 0.8 else rng.normal(0, 0.15), rng.normal(-15, 10), peer_dark,
+        rng.uniform(8.0, 12.0) if rng.random() < 0.8 else rng.normal(0, 0.15), rng.normal(-15, 10), site_dark,
     )
 
 
@@ -107,8 +107,8 @@ def generate_dataset(samples_per_class: int = 3000, seed: int = 42) -> tuple[np.
         X.append(_make_sample(rng, tx, rx, ber, loss, util, rng.normal(0, 0.2), rng.normal(0, 0.15), rng.normal(0, 2.5), 0))
         y.append(0)
 
-        # 1: FIBER_CUT (sudden LOS; at most one sibling link also dark)
-        X.append(_dark_link(rng, int(rng.choice([0, 0, 0, 1]))))
+        # 1: FIBER_CUT (sudden LOS; both end sites still have light on another fibre)
+        X.append(_dark_link(rng, 0))
         y.append(1)
 
         # 2: BEND_GRAY_FAILURE (includes early ramp at -8 to -24 dBm before hard cutoff!)
@@ -135,8 +135,8 @@ def generate_dataset(samples_per_class: int = 3000, seed: int = 42) -> tuple[np.
                               rng.uniform(8.0, 60.0) if rng.random() < 0.6 else rng.normal(0, 2.5), 0))
         y.append(3)
 
-        # 4: NODE_POWER_FAILURE (correlated blackout: >= 2 sibling links dark on same tower)
-        X.append(_dark_link(rng, int(rng.choice([2, 3]))))
+        # 4: NODE_POWER_FAILURE (correlated blackout: every fibre into an end site is dark)
+        X.append(_dark_link(rng, 1))
         y.append(4)
 
     return np.array(X, dtype=np.float32), np.array(y, dtype=np.int32)

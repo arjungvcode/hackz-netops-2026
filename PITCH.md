@@ -82,7 +82,7 @@ that no real name gets through. The shape of the network and its readings are st
 - "Without changing a single line" about real hardware.
 
 ## Before you go on stage
-1. `python3 -m pytest -q` passes.
+1. `python3 -m pytest -q` passes. Click Bend Cable once and check an `ML_GATE` line appears; without the ML packages it is silently off.
 2. `python3 main.py` then open http://127.0.0.1:8000.
 3. With keys: copy `.env.example` to `.env`, fill it in, restart, and **run every demo step once**. Check the header says LIVE
    and the log shows TIER1 and TIER2 lines with no "unavailable".

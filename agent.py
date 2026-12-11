@@ -261,14 +261,11 @@ class Agent:
         """Log XGBoost's early read of each link, once per change of label. It never acts."""
         if not self.ml_detector.is_ready:
             return
+        dead = self.guard._dead_nodes({l["link_id"]: l for l in links})  # same rule as the work orders
         for link in links:
-            dark_peers = max(
-                sum(o is not link and o["status"] == "CUT" and node in (o["source"], o["target"]) for o in links)
-                for node in (link["source"], link["target"])
-            )
             pred = self.ml_detector.predict_link(
                 link["link_id"], link["tx_dbm"], link["rx_dbm"], link["crc_ber"],
-                link["packet_loss_pct"], link["utilization_pct"], dark_peers,
+                link["packet_loss_pct"], link["utilization_pct"], link["source"] in dead or link["target"] in dead,
             )
             if pred["label"] != "HEALTHY" and pred["confidence"] < 85.0:
                 continue

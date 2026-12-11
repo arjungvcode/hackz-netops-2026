@@ -56,7 +56,7 @@ class OpticalMLDetector:
         ber: float,
         packet_loss_pct: float,
         utilization_pct: float,
-        peer_dark_links: int = 0,
+        site_dark: bool = False,
     ) -> dict[str, Any]:
         """Return predicted fault class, confidence, inference latency, and top driver."""
         ber_log = math.log10(max(1e-12, min(1.0, ber)))
@@ -81,7 +81,7 @@ class OpticalMLDetector:
                 rx_slope,
                 ber_delta,
                 util_delta,
-                float(peer_dark_links),
+                float(site_dark),
             ]],
             dtype=np.float32,
         )
@@ -97,7 +97,7 @@ class OpticalMLDetector:
         # Explainable driver for the AI Brain Log
         driver = "nominal"
         if label == "NODE_POWER_FAILURE":
-            driver = f"peer_dark_links={peer_dark_links} + rx={rx_dbm:.1f} dBm"
+            driver = f"every fibre into the site is dark, rx={rx_dbm:.1f} dBm"
         elif label == "FIBER_CUT":
             driver = f"rx_power={rx_dbm:.1f} dBm (LOS)"
         elif label == "BEND_GRAY_FAILURE":
