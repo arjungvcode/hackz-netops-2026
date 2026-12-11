@@ -38,12 +38,32 @@ svg text{fill:var(--text);font-size:11px;pointer-events:none;text-anchor:middle;
 .card strong{display:block}.card em{display:block;color:var(--dim);font-style:normal;margin-top:4px}
 #orders{max-height:260px;overflow:auto}
 pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;color:var(--dim)}
+.flow{fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;opacity:.85;pointer-events:none;animation:flow 1s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-24}}
+@media(prefers-reduced-motion:reduce){.flow{display:none}}
+/* One screen, no page scroll. Small or short windows keep the scrolling layout above. */
+@media(min-width:901px) and (min-height:640px){
+  body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
+  header,.bar,.kpis{margin-bottom:8px}button{padding:6px 12px}
+  .kpi{padding:4px 12px}.kpi b{font-size:18px}
+  main{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+  .col{min-height:0}
+  section{padding:8px 12px}h2{margin-bottom:4px}
+  .fill{display:flex;flex-direction:column;min-height:0}
+  #map{flex:1;min-height:0;height:0}
+  .gauge b{font-size:15px}.spark{height:26px}
+  #log{flex:1;height:auto;min-height:0}
+  .log-box{flex:3}.orders-box{flex:2}
+  #orders{flex:1;min-height:0;max-height:none}
+  pre{max-height:48px}
+}
 </style>
 </head>
 <body>
 <header>
   <h1>Optical NOC &middot; Self-Healing Control</h1>
   <span class="badge" id="mode">connecting</span>
+  <span class="badge" id="ml"></span>
   <span class="badge" id="clock"></span>
   <span class="badge" id="path"></span>
 </header>
@@ -72,7 +92,7 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
 
 <main>
   <div class="col">
-    <section>
+    <section class="fill" style="flex:1">
       <h2>Topology <span id="site"></span></h2>
       <svg id="map" viewBox="0 0 640 380" role="img" aria-label="Four tower optical topology"></svg>
       <div class="legend" id="legend"></div>
@@ -86,8 +106,8 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
     </section>
   </div>
   <div class="col">
-    <section><h2>AI brain log</h2><div id="log" aria-live="polite"></div></section>
-    <section><h2>Field dispatch cards</h2><div id="orders"></div></section>
+    <section class="fill log-box"><h2>AI brain log</h2><div id="log" aria-live="polite"></div></section>
+    <section class="fill orders-box"><h2>Field dispatch cards</h2><div id="orders"></div></section>
     <section><h2>Privacy shield: what a cloud model would receive (nothing leaves in offline mode)</h2><pre id="outbound">Nothing sent yet.</pre></section>
   </div>
 </main>
@@ -119,6 +139,11 @@ function drawMap(){
     const cx=(x1+x2)/2-(y2-y1)/len*off*2, cy=(y1+y2)/2+(x2-x1)/len*off*2;
     const d=`M${x1} ${y1} Q${cx} ${cy} ${x2} ${y2}`;
     el("path",{d,class:`link ${link.status}${link.link_id===selected?" sel":""}`,stroke:`var(--${link.status})`},null,map);
+    // Dots show traffic. The map is redrawn every poll, so the delay keeps their position continuous.
+    if(link.status!=="CUT"&&link.utilization_pct>0){
+      const secs=link.status==="CONGESTED"?2:1, gap=link.utilization_pct>80?12:24;
+      el("path",{d,class:"flow",style:`stroke-dasharray:0 ${gap};animation-duration:${secs}s;animation-delay:-${(performance.now()/1000)%secs}s`},null,map);
+    }
     el("path",{d,class:"hit","data-link":link.link_id},null,map);
     // Label the curve midpoint; the dashed cross-links are labelled off-centre so they do not collide.
     const t=link.link_id==="L5-T1-T4"?.5:link.link_id==="L2-T2-T3"?.45:.5, u=1-t;
@@ -163,6 +188,8 @@ function spark(id,values,max,colour){
 function drawStatus(){
   const s=status.stats;
   $("mode").textContent=status.mode;
+  $("ml").textContent=status.ml?"Stage-1 XGBoost: advisory":"Stage-1 XGBoost: off";
+  $("ml").className="badge "+(status.ml?"ok":"warn");
   $("k-loss").textContent=status.service.worst_loss_pct+"%";
   $("k-loss").className=status.service.worst_loss_pct>=1?"blocked":"ok";
   $("k-mttr").textContent=s.last_recovery_ticks==null?"-":s.last_recovery_ticks+"s";

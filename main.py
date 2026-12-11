@@ -119,6 +119,7 @@ class App:
                           "last_recovery_ticks": self.guard.last_recovery_ticks},
                 "routes": dict(self.guard.sim.routes),
                 "mode": self.agent.mode,
+                "ml": self.agent.ml_detector.is_ready,
                 "outbound": self.agent.last_outbound,
             }
 

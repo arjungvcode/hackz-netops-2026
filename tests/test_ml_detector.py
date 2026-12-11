@@ -2,6 +2,7 @@ import pytest
 
 from agent import Agent
 from guardrails import Guardrails
+from main import App
 from ml_detector import OpticalMLDetector
 
 L1 = "L1-T1-T2"
@@ -41,3 +42,10 @@ def test_agent_still_heals_without_the_model(tmp_path):
     agent.ml_detector = OpticalMLDetector(tmp_path / "missing.json")
     found, guard = flags([("snap", None)], agent=agent)
     assert found == [] and L1 in guard.sim.routes
+
+
+def test_dashboard_badge_reports_whether_the_model_loaded(tmp_path):
+    app = App()
+    assert app.status()["ml"] is app.agent.ml_detector.is_ready
+    app.agent.ml_detector = OpticalMLDetector(tmp_path / "missing.json")
+    assert app.status()["ml"] is False
