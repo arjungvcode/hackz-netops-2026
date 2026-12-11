@@ -1,2 +1,7 @@
 anthropic==0.125.0
+# Optional XGBoost early-warning log; the agent runs without these (macOS also needs: brew install libomp)
+numpy==2.0.2; python_version < "3.10"
+numpy; python_version >= "3.10"
+scikit-learn
+xgboost
 pytest

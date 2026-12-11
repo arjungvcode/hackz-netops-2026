@@ -16,6 +16,7 @@ import urllib.request
 from typing import Any, Callable, List, Optional, Tuple
 
 from guardrails import ALERT_TYPES, CAPACITY_LIMIT_PCT, QOS_MODES, SPANS, SPECS, Guardrails
+from ml_detector import OpticalMLDetector
 from simulator import LINKS, NODES
 
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
@@ -206,6 +207,7 @@ class Agent:
     def __init__(self, guard: Guardrails, gemini: Optional[Callable] = None, claude: Any = None) -> None:
         self.guard, self.gemini, self.claude = guard, gemini, claude
         self.deadline_s = LIVE_DEADLINE_S
+        self.ml_detector = OpticalMLDetector()
         self.reset()
 
     @property
@@ -218,9 +220,15 @@ class Agent:
         self.last_outbound: Optional[dict] = None
         self._streak = 0
         self._done: set = set()
+        self._ml_labels: dict = {}
+        self.ml_detector.reset()
 
     def observe(self, tick: dict) -> None:
         self.stats["ticks"] += 1
+        try:  # advisory only: a model error must never block remediation
+            self._ml_gate(tick["topology"]["links"])
+        except Exception as error:
+            self.guard.log("ML_GATE", f"XGBoost unavailable ({type(error).__name__}).", "warn")
         bad = anomalies(tick)
         if not bad:
             self._streak = 0
@@ -248,6 +256,31 @@ class Agent:
         for name, args in self._new_steps():
             self._done.add(self._signature(name, args))
             self._call("RULES", name, args)
+
+    def _ml_gate(self, links: List[dict]) -> None:
+        """Log XGBoost's early read of each link, once per change of label. It never acts."""
+        if not self.ml_detector.is_ready:
+            return
+        for link in links:
+            dark_peers = max(
+                sum(o is not link and o["status"] == "CUT" and node in (o["source"], o["target"]) for o in links)
+                for node in (link["source"], link["target"])
+            )
+            pred = self.ml_detector.predict_link(
+                link["link_id"], link["tx_dbm"], link["rx_dbm"], link["crc_ber"],
+                link["packet_loss_pct"], link["utilization_pct"], dark_peers,
+            )
+            if pred["label"] != "HEALTHY" and pred["confidence"] < 85.0:
+                continue
+            if pred["label"] != self._ml_labels.get(link["link_id"], "HEALTHY"):
+                self._ml_labels[link["link_id"]] = pred["label"]
+                if pred["label"] != "HEALTHY":
+                    self.guard.log(
+                        "ML_GATE",
+                        f"XGBoost flagged {link['link_id']}: {pred['label']} "
+                        f"({pred['confidence']}% conf in {pred['latency_ms']}ms | {pred['driver']})",
+                        "warn",
+                    )
 
     def _signature(self, name: str, args: dict) -> str:
         parts = [name] + [str(args[k]) for k in ("source", "target", "backup_link_id", "link_id", "span_id", "fault_type") if k in args]

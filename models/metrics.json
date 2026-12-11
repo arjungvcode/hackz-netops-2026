@@ -1,0 +1,26 @@
+{
+  "model_type": "XGBoost Multi-Class Optical Fault Classifier",
+  "training_samples": 12000,
+  "test_samples": 3000,
+  "accuracy": 1.0,
+  "macro_f1": 1.0,
+  "classes": [
+    "HEALTHY",
+    "FIBER_CUT",
+    "BEND_GRAY_FAILURE",
+    "CONGESTION_SURGE",
+    "NODE_POWER_FAILURE"
+  ],
+  "feature_importances": {
+    "peer_dark_links": 0.2811,
+    "utilization_pct": 0.2381,
+    "packet_loss_pct": 0.1688,
+    "rx_dbm": 0.1652,
+    "tx_rx_gap_db": 0.0794,
+    "log10_ber": 0.0446,
+    "rx_slope_3s": 0.0176,
+    "util_delta_3s": 0.0031,
+    "ber_log_delta_3s": 0.0018,
+    "tx_dbm": 0.0004
+  }
+}

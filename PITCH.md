@@ -74,6 +74,8 @@ that no real name gets through. The shape of the network and its readings are st
   hyperbolically as utilisation ρ approaches 1. Not "exponentially".
 
 ## Don't say
+- "XGBoost scores 100%". That is on synthetic data we generated to match our own simulator, not on real fibre.
+- "ML predicts the fault seconds early". It logs one tick before the rule gate, because it skips the 2-second debounce. It never acts.
 - "Guaranteed", "production ready", "carrier grade", "Level 4 autonomy".
 - Market percentages or truck-roll costs, unless you can show the source.
 - "Gemini 2.5": it was shut down on 1 December 2026.
