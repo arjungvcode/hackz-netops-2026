@@ -1,5 +1,6 @@
 """Simulator + guardrails + agent together, driven one tick at a time."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -245,3 +246,17 @@ def test_api_failures_fall_back_to_offline_rules():
     assert guard.sim.routes == {L1: [B1]}
     assert worst(guard) < 1.0
     assert agent.stats["fallbacks"] >= 2
+
+
+def test_slow_model_is_cut_off_and_the_rules_finish():
+    def slow(**_request):
+        time.sleep(0.15)
+        call = SimpleNamespace(type="tool_use", id="t", name="get_topology_health", input={})
+        return SimpleNamespace(stop_reason="tool_use", content=[call])
+
+    guard = Guardrails()
+    agent = Agent(guard, claude=SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=slow))))
+    agent.deadline_s = 0.2
+    run([("snap", None)], ticks=6, guard=guard, agent=agent)
+    assert guard.sim.routes == {L1: [B1]}
+    assert agent.stats["model_calls"] == 2  # not the full six rounds

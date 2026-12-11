@@ -1,2 +1,2 @@
-anthropic
+anthropic==0.125.0
 pytest

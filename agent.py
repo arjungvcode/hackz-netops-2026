@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.request
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -21,6 +22,7 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DEBOUNCE_TICKS = 2  # one bad sample is noise, two in a row is an incident
 MAX_TOOL_ROUNDS = 6
+LIVE_DEADLINE_S = 8.0  # after this the offline rules finish the job
 
 Step = Tuple[str, dict]
 
@@ -203,6 +205,7 @@ def claude_from_env():
 class Agent:
     def __init__(self, guard: Guardrails, gemini: Optional[Callable] = None, claude: Any = None) -> None:
         self.guard, self.gemini, self.claude = guard, gemini, claude
+        self.deadline_s = LIVE_DEADLINE_S
         self.reset()
 
     @property
@@ -281,7 +284,11 @@ class Agent:
 
     def _claude_loop(self) -> None:
         messages: list = [{"role": "user", "content": "Anomaly detected:\n" + json.dumps(self.last_outbound)}]
+        deadline = time.monotonic() + self.deadline_s
         for _ in range(MAX_TOOL_ROUNDS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("model took too long")
             self.stats["model_calls"] += 1
             response = self.claude.beta.messages.create(
                 model=CLAUDE_MODEL,
@@ -293,6 +300,7 @@ class Agent:
                 output_config={"effort": "low"},
                 betas=["server-side-fallback-2026-07-01"],
                 extra_body={"fallbacks": "default"},
+                timeout=remaining,
             )
             if response.stop_reason == "refusal":
                 raise RuntimeError("refusal")

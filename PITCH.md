@@ -38,10 +38,10 @@ Say "in simulation" every time. Live model calls add their own seconds, which we
 ## Judge questions
 
 **"Why do you need an LLM? A few if-statements could do this."**
-"For these faults, yes, and we built exactly that: it is our offline fallback and our safety net. The model is for what rules
-don't cover, such as unfamiliar combinations of symptoms, and for writing a root cause a technician can read.
+"For these faults, yes, and we built exactly that: it is the guaranteed floor and the offline fallback. When the rules see
+work to do, Claude diagnoses it, chooses among the actions the guardrails allow, and writes the root cause for the technician.
 We deliberately never let it hold the safety logic."
-*Do not claim the model beats the rules. We have not measured that.*
+*Do not claim the model handles cases the rules cannot: today it is only called when the rules also have an action.*
 
 **"What stops a hallucination taking the network down?"**
 "The model has four tools and no command line. Each call is checked: backup alive, load under 90%, no rerouting of healthy

@@ -85,13 +85,13 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 ## 4. Execution Gates & Definition of Done
 - **Phase 1 — 40% Foundation Gate (Target: Dec 11, 10:00 PM Checkpoint):**
-  - [ ] Locked JSON schema + validator tests passing.
-  - [ ] `simulator.py` streaming baseline + clean fiber cut + traffic surge.
-  - [ ] `agent.py` Tier-1 screening + Tier-2 tool definitions wired.
-  - [ ] `guardrails.py` 4 functions + dual-path lockout unit tests passing.
-  - [ ] `main.py` & UI polling 1-second telemetry with 4 interactive fault buttons.
+  - [x] Locked JSON schema + validator tests passing.
+  - [x] `simulator.py` streaming baseline + clean fiber cut + traffic surge.
+  - [x] `agent.py` Tier-1 screening + Tier-2 tool definitions wired.
+  - [x] `guardrails.py` 4 functions + dual-path lockout unit tests passing.
+  - [x] `main.py` & UI polling 1-second telemetry with 4 interactive fault buttons.
 - **Phase 2 — 60% Live Sprint (Dec 12):**
-  - [ ] Bent-fiber & $92\%$-saturated backup edge cases active.
-  - [ ] Live Tier-2 Claude tool loop + $<1\%$ packet loss auto-rollback verified.
-  - [ ] Overlapping faults stress-tested with zero route flapping.
-  - [ ] All 4 mandatory judge scenarios (`Clean Fiber Snap`, `Traffic Surge Only`, `Degraded/Bent Fiber`, `Saturated Backup`) pass **5 consecutive runs** before Hour 10.5 code freeze.
+  - [x] Bent-fiber & $92\%$-saturated backup edge cases active.
+  - [ ] Live Tier-2 Claude tool loop + $<1\%$ packet loss auto-rollback verified. *(Rollback verified; live Claude not yet run: no API key.)*
+  - [x] Overlapping faults stress-tested with zero route flapping.
+  - [x] All 4 mandatory judge scenarios (`Clean Fiber Snap`, `Traffic Surge Only`, `Degraded/Bent Fiber`, `Saturated Backup`) pass **5 consecutive runs** before Hour 10.5 code freeze.
