@@ -10,9 +10,9 @@ from simulator import (
     run_scenario,
 )
 
-PRIMARY = "L1-T1-T2"
-BACKUP = "B1-T1-T2"
-OTHER_PRIMARY = "L2-T2-T3"
+PRIMARY = "L1-POP-AGG"
+BACKUP = "B1-POP-AGG"
+OTHER_PRIMARY = "L2-AGG-SCH"
 
 
 def _link(tick: dict, link_id: str) -> dict:
@@ -45,7 +45,7 @@ def test_healthy_baseline_matches_prd():
         assert link["utilization_pct"] < 95.0
 
 
-def test_topology_matches_the_four_towers_and_links():
+def test_topology_matches_the_isp_nodes_and_links():
     tick = Simulator().tick()
     assert tick["topology"]["nodes"] == list(NODES)
     assert [l["link_id"] for l in tick["topology"]["links"]] == [s["link_id"] for s in LINKS]

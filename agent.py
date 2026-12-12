@@ -16,6 +16,7 @@ import urllib.request
 from typing import Any, Callable, List, Optional, Tuple
 
 from guardrails import ALERT_TYPES, CAPACITY_LIMIT_PCT, QOS_MODES, SPANS, SPECS, Guardrails
+from confidence import ASK_CAUSES, REROUTE_CAUSES, classify
 from ml_detector import OpticalMLDetector
 from simulator import LINKS, NODES
 
@@ -90,6 +91,8 @@ def rules_plan(health: dict) -> List[Step]:
     """Deterministic diagnosis. Returns only the actions still needed."""
     plan: List[Step] = []
     dead = health["dead_nodes"]
+    by_id = {l["link_id"]: l for l in health["links"]}
+    flapping = set(health["flapping"])
     for node in dead:
         dark = [l["link_id"] for l in health["links"] if node in (l["source"], l["target"])]
         plan.append(_alert(
@@ -98,29 +101,70 @@ def rules_plan(health: dict) -> List[Step]:
             "Separate cuts at the same instant are very unlikely, so the site has lost power.",
             "ONE power crew to the site. Do not send splicing crews.",
         ))
+    covered: set = set()  # links whose work order is the shared-conduit one
+    for conduit, members in health["srlgs"].items():
+        if all(by_id[m]["status"] == "CUT" for m in members):
+            plan.append(_alert(
+                conduit, "CONDUIT_CUT",
+                f"{' and '.join(members)} run through the same conduit ({conduit}) and went dark at the same instant. "
+                "Two separate breaks at once are very unlikely: the conduit itself was cut.",
+                "ONE splicing crew with OTDR to the conduit. Do not send a crew per fibre.",
+            ))
+            covered.update(members)
     for link in health["links"]:
         link_id, rx, ber = link["link_id"], link["rx_dbm"], link["crc_ber"]
         if link["source"] in dead or link["target"] in dead:
             continue
-        if link["status"] == "CUT" or rx <= -18.0 or ber > 1e-5:
+        diagnosis = classify(link, link_id in flapping)
+        cause = diagnosis["cause"]
+        if cause in REROUTE_CAUSES or cause in ASK_CAUSES:
             if link_id in SPANS:
                 plan += _reroute_steps(link_id, health)
-            if link["status"] == "CUT":
+            if link_id in covered:
+                continue
+            if cause == "FIBER_CUT":
                 plan.append(_alert(
                     link_id, "FIBER_CUT", f"{link_id}: receive power {rx} dBm, no light arriving. Physical cut.",
                     "Splicing crew with OTDR to locate and splice the break.",
                 ))
-            else:
+            elif cause == "FIBER_DEGRADED":
                 plan.append(_alert(
                     link_id, "BENT_FIBER",
                     f"{link_id}: receive power {rx} dBm and bit-error rate {ber:.0e} while transmit power is normal. "
                     "Light is leaking from a bend or dirty connector, not a traffic problem.",
                     "Inspect for tight bends, clean connectors.",
                 ))
+            elif cause == "FAILING_LASER":
+                plan.append(_alert(
+                    link_id, "FAILING_LASER",
+                    f"{link_id}: our transmitter has sunk to {link['tx_dbm']} dBm but the fibre loss is normal "
+                    f"({link['tx_dbm'] - rx:.1f} dB). The optical module is failing, not the glass.",
+                    "Swap the optical module on the transmit end. No splicing crew.",
+                ))
+            elif cause == "UPSTREAM_OUTAGE":
+                plan.append(_alert(
+                    link_id, "UPSTREAM_OUTAGE",
+                    f"{link_id}: light is healthy ({rx} dBm) but {link['packet_loss_pct']:.0f}% of packets are lost and the link "
+                    "is not busy. The fault is on the transit provider's side.",
+                    "No truck. Open a ticket with the transit provider and keep traffic on the other circuit.",
+                ))
+            elif cause == "LINK_FLAPPING":
+                plan.append(_alert(
+                    link_id, "LINK_FLAPPING",
+                    f"{link_id} keeps dropping and recovering. A real cut stays down, so suspect a failing optic, "
+                    "loose connector or unstable power feed.",
+                    "Reseat and clean the connectors, then swap the optic if it repeats.",
+                ))
+            else:
+                plan.append(_alert(
+                    link_id, "NEEDS_HUMAN",
+                    f"{link_id}: {diagnosis['evidence'][0]}. Confidence {int(diagnosis['score'] * 100)}%: not enough to act alone.",
+                    "NOC engineer: confirm the reading or approve the proposed reroute on the dashboard.",
+                ))
         else:
-            if link_id in SPANS:
-                plan += _reroute_steps(link_id, health) if health["spans"][link_id]["current_route"] else []
-            if link["utilization_pct"] > 95.0 and link_id not in health["qos_active"]:
+            if link_id in SPANS and health["spans"][link_id]["current_route"]:
+                plan += _reroute_steps(link_id, health)
+            if cause == "CONGESTION" and link_id not in health["qos_active"]:
                 plan.append(("apply_qos_policy", {"link_id": link_id, "priority_mode": "CRITICAL_FIRST"}))
                 plan.append(_alert(
                     link_id, "CONGESTION",
@@ -129,6 +173,16 @@ def rules_plan(health: dict) -> List[Step]:
                     "No truck roll. Plan a capacity upgrade.",
                 ))
     return plan
+
+
+def early_warnings(links: List[dict]) -> List[Tuple[dict, dict]]:
+    """Links that still work but are drifting the wrong way: a maintenance ticket, never a change."""
+    out = []
+    for link in links:
+        diagnosis = classify(link)
+        if diagnosis["tier"] == "NOTIFY" and diagnosis["cause"] in ("EARLY_WARNING", "OPTICS_AGING"):
+            out.append((link, diagnosis))
+    return out
 
 
 # ----- cloud models ----------------------------------------------------------
@@ -161,12 +215,16 @@ TOOLS = [
 ]
 
 SYSTEM_PROMPT = (
-    "You are a network operations engineer for an optical transport network. Call get_topology_health first. "
+    "You are a network operations engineer for a small ISP or campus network. Call get_topology_health first. "
     "Tell physical faults (low receive power or high bit-error rate) from congestion (healthy optics, high "
-    "utilisation): reroute physical faults, apply QoS to congestion, never reroute congestion. If a backup would "
-    "reach the capacity limit, apply QoS on it before rerouting. If every link into one site is dark, treat it as "
-    "one power failure. Open one work order per root cause, written so a field technician understands it. "
-    "Guardrails may refuse a call; read the reason and adapt. Finish with a one-sentence diagnosis."
+    "utilisation): reroute physical faults, apply QoS to congestion, never reroute congestion. A weak transmitter "
+    "with a normal fibre loss is a failing optic (module swap, not splicing). Healthy light with near-total packet "
+    "loss is the upstream provider's fault: fail over to the other transit circuit and open a provider ticket. "
+    "Two fibres in one conduit dark at once is one conduit cut, one crew. If a backup would reach the capacity "
+    "limit, apply QoS on it before rerouting. If every link into one site is dark, treat it as one power failure. "
+    "If only a single signal looks wrong, do not act: the guardrails will ask a human. Open one work order per "
+    "root cause, written so a field technician understands it. Guardrails may refuse a call; read the reason and "
+    "adapt. Finish with a one-sentence diagnosis."
 )
 
 
@@ -220,6 +278,8 @@ class Agent:
         self.last_outbound: Optional[dict] = None
         self._streak = 0
         self._done: set = set()
+        self._drift: dict = {}
+        self._held: dict = {}  # steps waiting on a human: retried only when the evidence changes
         self._ml_labels: dict = {}
         self.ml_detector.reset()
 
@@ -229,10 +289,12 @@ class Agent:
             self._ml_gate(tick["topology"]["links"])
         except Exception as error:
             self.guard.log("ML_GATE", f"XGBoost unavailable ({type(error).__name__}).", "warn")
+        self._watch(tick["topology"]["links"])
         bad = anomalies(tick)
         if not bad:
             self._streak = 0
             self._done.clear()
+            self._held.clear()
             return
         self._streak += 1
         if self._streak < DEBOUNCE_TICKS:
@@ -254,8 +316,30 @@ class Agent:
                 self.guard.log("TIER2", f"Claude unavailable ({type(error).__name__}). Using offline rules.", "warn")
         # Offline path, and the safety net for anything a model left undone.
         for name, args in self._new_steps():
-            self._done.add(self._signature(name, args))
-            self._call("RULES", name, args)
+            signature = self._signature(name, args)
+            outcome = self._call("RULES", name, args)
+            if outcome.get("needs_approval"):
+                self._held[signature] = self._hold_key(name, args)
+            else:
+                self._done.add(signature)
+
+    def _watch(self, links: List[dict]) -> None:
+        """Open one maintenance ticket per drifting link, once the drift has held for two ticks."""
+        seen = set()
+        for link, diagnosis in early_warnings(links):
+            key = (link["link_id"], diagnosis["cause"])
+            seen.add(key)
+            self._drift[key] = self._drift.get(key, 0) + 1
+            if self._drift[key] == DEBOUNCE_TICKS:
+                crew = ("Schedule an optical module swap before it fails." if diagnosis["cause"] == "OPTICS_AGING"
+                        else "Clean and inspect the connectors at the next visit.")
+                self.guard.dispatch_field_alert(
+                    link["link_id"], "EARLY_WARNING",
+                    f"{link['link_id']}: " + " ".join(diagnosis["evidence"][:2]), crew,
+                )
+        for key in list(self._drift):
+            if key not in seen:
+                del self._drift[key]
 
     def _ml_gate(self, links: List[dict]) -> None:
         """Log XGBoost's early read of each link, once per change of label. It never acts."""
@@ -286,10 +370,24 @@ class Agent:
             parts += [str((s["current_route"], s["failed_attempts"])) for s in spans.values()]
         return "|".join(parts)
 
+    def _hold_key(self, name: str, args: dict) -> str:
+        """What the evidence looked like when a human was asked: a change here means ask again."""
+        links = {l["link_id"]: l for l in self.guard.get_topology_health()["links"]}
+        if name == "reroute_traffic":
+            span = next(s for s in SPANS if {SPECS[s]["source"], SPECS[s]["target"]} == {args["source"], args["target"]})
+        else:
+            span = args.get("link_id")
+        diagnosis = classify(links[span]) if span in links else {"cause": "?", "score": 0}
+        return f"{diagnosis['cause']}:{diagnosis['score']}:{self.guard.freeze}"
+
     def _new_steps(self) -> List[Step]:
         with self.guard.lock:
             plan = rules_plan(self.guard.get_topology_health())
-            return [(n, a) for n, a in plan if self._signature(n, a) not in self._done]
+            return [
+                (n, a) for n, a in plan
+                if self._signature(n, a) not in self._done
+                and self._held.get(self._signature(n, a)) != self._hold_key(n, a)
+            ]
 
     def _call(self, stage: str, name: str, args: dict) -> dict:
         shown = ", ".join(str(v) for k, v in args.items() if k not in ("rca_summary", "crew_action"))

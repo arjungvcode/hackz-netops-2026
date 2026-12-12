@@ -1,7 +1,7 @@
 # PRD: Autonomous Hybrid-AI NetOps & Optical Self-Healing Module (HACK-Z 2026)
 
 ## 1. Mission & Core Architecture
-- **Objective:** Build an out-of-band (parallel) autonomous network operations (NetOps) system that monitors optical transceiver diagnostics ($T_x/R_x$ optical power in dBm, CRC bit-error rates, packet loss, and latency) across a multi-tower topology, distinguishes physical fiber degradation from traffic congestion, and executes verified closed-loop recovery without slowing live customer traffic.
+- **Objective:** Build an out-of-band (parallel) autonomous network operations (NetOps) system that monitors optical transceiver diagnostics ($T_x/R_x$ optical power in dBm, CRC bit-error rates, packet loss, and latency) across a multi-site ISP topology, distinguishes physical fiber degradation from traffic congestion, and executes verified closed-loop recovery without slowing live customer traffic.
 - **Core Architectural Rule:** All modules communicate strictly through locked JSON telemetry contracts and deterministic Python control functions. **No module may block live packet flow or issue unverified raw router commands.**
 
 ## 2. Locked JSON Telemetry Schema (`schema.py` / `telemetry_schema.json`)
@@ -11,12 +11,12 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
   "timestamp": "2026-12-10T19:54:00Z",
   "tick": 104,
   "topology": {
-    "nodes": ["T1-CORE", "T2-NORTH", "T3-EAST", "T4-SOUTH"],
+    "nodes": ["POP-CORE", "AGG-CAMPUS", "EDGE-SCHOOL", "EDGE-HOSTEL"],
     "links": [
       {
-        "link_id": "L1-T1-T2",
-        "source": "T1-CORE",
-        "target": "T2-NORTH",
+        "link_id": "L1-POP-AGG",
+        "source": "POP-CORE",
+        "target": "AGG-CAMPUS",
         "role": "primary",
         "status": "HEALTHY",
         "tx_dbm": -1.8,
@@ -38,7 +38,7 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 ## 3. Four-Track Module Specifications
 1. **Track 1 — Optical Topology Simulator (`simulator.py`):**
-   - 4-tower optical graph (`T1-CORE`, `T2-NORTH`, `T3-EAST`, `T4-SOUTH`) with primary and backup fiber links.
+   - ISP optical graph (POP, campus aggregation, school and hostel edges, upstream provider) (`POP-CORE`, `AGG-CAMPUS`, `EDGE-SCHOOL`, `EDGE-HOSTEL`) with primary and backup fiber links.
    - 1-second continuous telemetry loop outputting valid JSON snapshots.
    - Deterministic fault-state physics:
      - **Healthy Baseline:** $T_x \approx -1.5\text{ dBm}$, $R_x \approx -3.0\text{ dBm}$, negligible CRC errors, $<0.05\%$ packet loss.
@@ -65,7 +65,7 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 4. **Track 4 — Command Center & Live Judge UI (`main.py` + Dashboard):**
    - Real-time 1-second NOC dashboard with:
-     - Interactive 4-tower optical topology diagram with live link status colors (Healthy Green, Degraded Amber, Cut Red, Self-Healed Cyan).
+     - Interactive ISP optical topology diagram with live link status colors (Healthy Green, Degraded Amber, Cut Red, Self-Healed Cyan).
      - Live $T_x/R_x$ dBm gauges, CRC BER counters, and packet loss / latency sparklines.
      - Streaming AI Brain Log showing Tier-1 screening -> Tier-2 tool calls -> Guardrail safety verification -> Post-fix $<1\%$ check.
      - Plain-English RCA Field Dispatch Card panel.
@@ -73,14 +73,14 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 ## 3A. Hybrid Decisions (Dec 11) — these override anything above that conflicts
 - **Source of truth:** this PRD and the locked schema. Ideas from the execution handbook are added only as listed here.
-- **Mesh:** `L1-T1-T2` (primary), `B1-T1-T2` (backup), `L2-T2-T3`, `L3-T2-T4` (primary), `L4-T3-T4`, `L5-T1-T4` (backup). Every span has an alternate path.
+- **Mesh:** `L1-POP-AGG` (primary), `B1-POP-AGG` (backup), `L2-AGG-SCH`, `L3-AGG-HST` (primary), `L4-SCH-HST`, `L5-POP-HST` (backup). Every span has an alternate path.
 - **Funnel:** Stage 0 local Python gate (healthy ticks cost nothing) → Tier 1 Gemini Flash (`gemini-3.5-flash-lite`; 2.5 Flash shut down Dec 1) → Tier 2 Claude (`claude-opus-5-5`) → offline rules if any call fails or no key is set.
 - **Capacity gate:** projected load on every backup hop must be `< 90%`, using the load actually moved. Above that, QoS bulk shedding must be applied first.
 - **Never reroute congestion:** a span with healthy optics is never rerouted.
 - **Verification:** 2 ticks after an action, if loss is `>= 1%` *and* the previous route would now be better, roll back. If the new route is better but still lossy, keep it and escalate. Never roll traffic back onto dead fiber.
 - **Anti-flapping:** max 2 mutations per link per incident; a failed path is never retried; primary is restored only after 15 healthy ticks.
-- **Privacy:** tower and link names are replaced with `NODE_nn` / `SPAN_nn` before any cloud call.
-- **Extra demo faults:** tower power failure (correlated into one work order), sabotaged backup (forces rollback), random compound "chaos", unsafe-AI-proposal refusal.
+- **Privacy:** site and link names are replaced with `NODE_nn` / `SPAN_nn` before any cloud call.
+- **Extra demo faults:** site power failure (correlated into one work order), sabotaged backup (forces rollback), random compound "chaos", unsafe-AI-proposal refusal.
 - **Out of scope:** sector profiles, terminal console, random telemetry noise.
 
 ## 4. Execution Gates & Definition of Done

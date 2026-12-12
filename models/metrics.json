@@ -1,7 +1,7 @@
 {
   "model_type": "XGBoost Multi-Class Optical Fault Classifier",
-  "training_samples": 12000,
-  "test_samples": 3000,
+  "training_samples": 16800,
+  "test_samples": 4200,
   "accuracy": 1.0,
   "macro_f1": 1.0,
   "classes": [
@@ -9,18 +9,20 @@
     "FIBER_CUT",
     "BEND_GRAY_FAILURE",
     "CONGESTION_SURGE",
-    "NODE_POWER_FAILURE"
+    "NODE_POWER_FAILURE",
+    "OPTICS_AGING",
+    "UPSTREAM_OUTAGE"
   ],
   "feature_importances": {
-    "site_dark": 0.2837,
-    "utilization_pct": 0.2537,
-    "packet_loss_pct": 0.1651,
-    "rx_dbm": 0.1247,
-    "tx_rx_gap_db": 0.0972,
-    "rx_slope_3s": 0.0381,
-    "log10_ber": 0.0338,
-    "util_delta_3s": 0.0026,
-    "ber_log_delta_3s": 0.0008,
-    "tx_dbm": 0.0005
+    "site_dark": 0.2234,
+    "tx_dbm": 0.1631,
+    "tx_rx_gap_db": 0.1594,
+    "packet_loss_pct": 0.1192,
+    "utilization_pct": 0.0928,
+    "rx_dbm": 0.0919,
+    "util_delta_3s": 0.0512,
+    "log10_ber": 0.0503,
+    "rx_slope_3s": 0.048,
+    "ber_log_delta_3s": 0.0008
   }
 }

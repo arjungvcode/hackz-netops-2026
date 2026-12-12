@@ -102,6 +102,10 @@ class OpticalMLDetector:
             driver = f"rx_power={rx_dbm:.1f} dBm (LOS)"
         elif label == "BEND_GRAY_FAILURE":
             driver = f"rx_slope_3s={rx_slope:+.1f} dB, ber_delta={ber_delta:+.1f}"
+        elif label == "OPTICS_AGING":
+            driver = f"tx={tx_dbm:.1f} dBm is low while the fibre loss is normal"
+        elif label == "UPSTREAM_OUTAGE":
+            driver = f"loss={packet_loss_pct:.0f}% with healthy rx={rx_dbm:.1f} dBm and util={utilization_pct:.0f}%"
         elif label == "CONGESTION_SURGE":
             driver = f"util={utilization_pct:.0f}% with healthy rx={rx_dbm:.1f} dBm"
 

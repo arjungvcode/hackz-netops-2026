@@ -9,12 +9,12 @@ PRD_EXAMPLE = {
     "timestamp": "2026-12-10T19:54:00Z",
     "tick": 104,
     "topology": {
-        "nodes": ["T1-CORE", "T2-NORTH", "T3-EAST", "T4-SOUTH"],
+        "nodes": ["POP-CORE", "AGG-CAMPUS", "EDGE-SCHOOL", "EDGE-HOSTEL"],
         "links": [
             {
-                "link_id": "L1-T1-T2",
-                "source": "T1-CORE",
-                "target": "T2-NORTH",
+                "link_id": "L1-POP-AGG",
+                "source": "POP-CORE",
+                "target": "AGG-CAMPUS",
                 "role": "primary",
                 "status": "HEALTHY",
                 "tx_dbm": -1.8,
@@ -46,7 +46,7 @@ def test_prd_example_is_valid():
 
 def test_fault_referencing_a_known_link_is_valid():
     tick = _valid()
-    tick["active_faults"] = [{"link_id": "L1-T1-T2", "fault_type": "FIBER_CUT"}]
+    tick["active_faults"] = [{"link_id": "L1-POP-AGG", "fault_type": "FIBER_CUT"}]
     tick["routing_state"]["qos_throttled"] = True
     validate_tick(tick)
 
@@ -60,9 +60,9 @@ def test_fault_referencing_a_known_link_is_valid():
         lambda t: t.__setitem__("tick", -1),
         lambda t: t.__setitem__("tick", True),
         lambda t: t["topology"].__setitem__("nodes", []),
-        lambda t: t["topology"].__setitem__("nodes", ["T1-CORE", "T1-CORE"]),
+        lambda t: t["topology"].__setitem__("nodes", ["POP-CORE", "POP-CORE"]),
         lambda t: _set_link(t, source="T9-GHOST"),
-        lambda t: _set_link(t, target="T1-CORE"),
+        lambda t: _set_link(t, target="POP-CORE"),
         lambda t: _set_link(t, role="tertiary"),
         lambda t: _set_link(t, status="OK"),
         lambda t: _set_link(t, tx_dbm=True),
@@ -76,7 +76,7 @@ def test_fault_referencing_a_known_link_is_valid():
         lambda t: t["topology"]["links"][0].pop("crc_ber"),
         lambda t: t["topology"]["links"][0].__setitem__("bonus", 1),
         lambda t: t["active_faults"].append({"link_id": "NOPE", "fault_type": "FIBER_CUT"}),
-        lambda t: t["active_faults"].append({"link_id": "L1-T1-T2", "fault_type": "GREMLIN"}),
+        lambda t: t["active_faults"].append({"link_id": "L1-POP-AGG", "fault_type": "GREMLIN"}),
         lambda t: t["routing_state"].__setitem__("active_path", "SIDEWAYS"),
         lambda t: t["routing_state"].__setitem__("qos_throttled", "no"),
     ],

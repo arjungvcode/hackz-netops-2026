@@ -20,6 +20,8 @@ CLASSES = [
     "BEND_GRAY_FAILURE",
     "CONGESTION_SURGE",
     "NODE_POWER_FAILURE",
+    "OPTICS_AGING",
+    "UPSTREAM_OUTAGE",
 ]
 
 FEATURE_NAMES = [
@@ -64,7 +66,7 @@ def _make_sample(
 
 
 def _dark_link(rng: np.random.Generator, site_dark: int) -> list[float]:
-    """One dark link. Cut and tower blackout differ only in site_dark, or the model learns noise."""
+    """One dark link. Cut and site blackout differ only in site_dark, or the model learns noise."""
     return _make_sample(
         rng, rng.normal(-1.5, 0.2), rng.uniform(-42.0, -32.0), rng.uniform(0.2, 1.0),
         100.0 if rng.random() < 0.5 else rng.uniform(95.0, 100.0), rng.uniform(0.0, 42.0),
@@ -138,6 +140,23 @@ def generate_dataset(samples_per_class: int = 3000, seed: int = 42) -> tuple[np.
         # 4: NODE_POWER_FAILURE (correlated blackout: every fibre into an end site is dark)
         X.append(_dark_link(rng, 1))
         y.append(4)
+
+        # 5: OPTICS_AGING (our own transmitter sinks; the fibre between the ends is fine)
+        tx = rng.uniform(-17.5, -6.0)
+        rx = tx - 1.5 - rng.uniform(0.0, 1.5) + rng.normal(0, 0.3)
+        late = rng.random() < 0.5
+        X.append(_make_sample(
+            rng, tx, rx, 10 ** (rng.uniform(-9.0, -6.0) if late else rng.uniform(-12.0, -11.0)),
+            rng.uniform(0.2, 2.5) if late else abs(rng.normal(0.01, 0.04)), rng.uniform(20.0, 80.0),
+            rng.uniform(-3.0, -0.5), rng.uniform(0.0, 2.0) if late else rng.normal(0, 0.15), rng.normal(0, 2.0), 0))
+        y.append(5)
+
+        # 6: UPSTREAM_OUTAGE (our light and errors are fine, the provider beyond it drops the packets)
+        X.append(_make_sample(
+            rng, rng.normal(-1.5, 0.2), rng.normal(-3.1, 0.8), 10 ** rng.uniform(-12.0, -10.5),
+            rng.uniform(50.0, 100.0), rng.uniform(15.0, 88.0), rng.normal(0, 0.2), rng.normal(0, 0.15),
+            rng.normal(0, 2.0), 0))
+        y.append(6)
 
     return np.array(X, dtype=np.float32), np.array(y, dtype=np.int32)
 

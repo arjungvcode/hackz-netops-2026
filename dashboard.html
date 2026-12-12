@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Optical NOC</title>
+<title>Network Self-Healing NOC</title>
 <style>
 :root{--bg:#0a0f16;--panel:#111925;--line:#1f2b3b;--text:#dbe5f0;--dim:#8394a8;
 --HEALTHY:#35c26b;--DEGRADED:#f2b01e;--CUT:#f0524d;--CONGESTED:#ff7f32;--SELF_HEALED:#2fd0e0}
@@ -41,6 +41,15 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
 .flow{fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;opacity:.85;pointer-events:none;animation:flow 1s linear infinite}
 @keyframes flow{to{stroke-dashoffset:-24}}
 @media(prefers-reduced-motion:reduce){.flow{display:none}}
+.verdict{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-left:6px solid var(--c,var(--HEALTHY));margin-bottom:10px}
+.verdict.ok{--c:var(--HEALTHY)}.verdict.warn{--c:var(--DEGRADED)}.verdict.crit{--c:var(--CUT)}
+.v-main{flex:1;min-width:260px}#v-head{font-size:20px;font-weight:700;letter-spacing:-.01em}#v-act{color:var(--dim);margin-top:2px}
+#v-why{flex-basis:100%;margin:0;padding-left:20px;color:var(--text)}#v-why li{margin:2px 0}
+.ap{display:flex;gap:8px;align-items:center;flex-basis:100%;background:#0d141f;border:1px dashed var(--DEGRADED);border-radius:8px;padding:6px 10px}
+.ap span{flex:1}.ap button{padding:5px 12px}
+button.go{border-color:var(--HEALTHY)}button.freeze.on{background:#3a2a05;border-color:var(--DEGRADED)}
+#audit{font:11px/1.45 ui-monospace,Menlo,monospace;overflow:auto}#audit div{padding:2px 0;border-bottom:1px solid #17212f;overflow-wrap:anywhere}
+.group-label{align-self:center;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 4px 0 8px}
 /* One screen, no page scroll. Small or short windows keep the scrolling layout above. */
 @media(min-width:901px) and (min-height:640px){
   body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
@@ -53,7 +62,8 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
   #map{flex:1;min-height:0;height:0}
   .gauge b{font-size:15px}.spark{height:26px}
   #log{flex:1;height:auto;min-height:0}
-  .log-box{flex:3}.orders-box{flex:2}
+  .log-box{flex:3}.orders-box{flex:2}.audit-box{flex:2}
+  #audit{flex:1;min-height:0}
   #orders{flex:1;min-height:0;max-height:none}
   pre{max-height:48px}
 }
@@ -61,7 +71,7 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
 </head>
 <body>
 <header>
-  <h1>Optical NOC &middot; Self-Healing Control</h1>
+  <h1>Network Self-Healing &middot; ISP &amp; Campus NOC</h1>
   <span class="badge" id="mode">connecting</span>
   <span class="badge" id="ml"></span>
   <span class="badge" id="clock"></span>
@@ -73,13 +83,32 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
   <button data-fault="bend">Bend Cable</button>
   <button data-fault="flood">Flood Traffic</button>
   <button data-fault="reset">Reset</button>
+  <span class="group-label">ISP faults</span>
+  <button class="extra" data-fault="conduit_cut">Cut Conduit</button>
+  <button class="extra" data-fault="transit_down">Provider Outage</button>
+  <button class="extra" data-fault="ddos">Uplink DDoS</button>
+  <button class="extra" data-fault="laser">Failing Laser</button>
+  <button class="extra" data-fault="dirty">Dirty Connector</button>
+  <button class="extra" data-fault="flap">Flapping Link</button>
+  <button class="extra" data-fault="sensor_glitch">Odd Sensor</button>
+  <span class="group-label">Hard cases</span>
   <button class="extra" data-fault="saturate_backup">Saturate Backup</button>
-  <button class="extra" data-fault="node_down">Tower Power Fail</button>
   <button class="extra" data-fault="brownout">Sabotage Backup</button>
+  <button class="extra" data-fault="node_down">Site Power Fail</button>
   <button class="extra" data-fault="chaos">Chaos</button>
   <button class="extra" data-fault="rogue">Unsafe AI Proposal</button>
-  <button class="extra" data-fault="repair">Crew Repairs</button>
+  <span class="group-label">Operator</span>
+  <button class="extra go" data-fault="repair">Crew Repairs</button>
+  <button class="extra freeze" id="freeze" data-fault="freeze_toggle">Change freeze: off</button>
 </nav>
+
+<section class="verdict ok" id="verdict" aria-live="polite">
+  <div class="v-main"><div id="v-head">Connecting</div><div id="v-act"></div></div>
+  <span class="badge" id="v-conf"></span>
+  <button id="why-btn" aria-expanded="false">Why?</button>
+  <ul id="v-why" hidden></ul>
+  <div id="approvals" style="flex-basis:100%;display:flex;flex-direction:column;gap:6px"></div>
+</section>
 
 <div class="kpis">
   <div class="kpi"><b id="k-loss">-</b><span>worst service loss</span></div>
@@ -87,6 +116,7 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
   <div class="kpi"><b id="k-quiet">-</b><span>ticks needing no AI</span></div>
   <div class="kpi"><b id="k-actions">-</b><span>actions executed</span></div>
   <div class="kpi"><b id="k-blocked">-</b><span>unsafe actions blocked</span></div>
+  <div class="kpi"><b id="k-held">-</b><span>held for a human</span></div>
   <div class="kpi"><b id="k-rollbacks">-</b><span>rollbacks</span></div>
 </div>
 
@@ -94,7 +124,7 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
   <div class="col">
     <section class="fill" style="flex:1">
       <h2>Topology <span id="site"></span></h2>
-      <svg id="map" viewBox="0 0 640 380" role="img" aria-label="Four tower optical topology"></svg>
+      <svg id="map" viewBox="0 0 640 380" role="img" aria-label="ISP and campus optical topology"></svg>
       <div class="legend" id="legend"></div>
     </section>
     <section>
@@ -108,18 +138,20 @@ pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;
   <div class="col">
     <section class="fill log-box"><h2>AI brain log</h2><div id="log" aria-live="polite"></div></section>
     <section class="fill orders-box"><h2>Field dispatch cards</h2><div id="orders"></div></section>
+    <section class="fill audit-box"><h2>Decision audit trail: every change, with its evidence</h2><div id="audit"></div></section>
     <section><h2>Privacy shield: what a cloud model would receive (nothing leaves in offline mode)</h2><pre id="outbound">Nothing sent yet.</pre></section>
   </div>
 </main>
 
 <script>
-const NODES={"T1-CORE":[70,190],"T2-NORTH":[320,50],"T3-EAST":[570,190],"T4-SOUTH":[320,330]};
-// bend offsets separate the two parallel T1-T2 fibres
-const BEND={"L1-T1-T2":-42,"B1-T1-T2":42};
+const NODES={"UPSTREAM":[45,60],"POP-CORE":[130,200],"AGG-CAMPUS":[340,70],"EDGE-SCHOOL":[585,200],"EDGE-HOSTEL":[340,330]};
+const SHORT={"UPSTREAM":"NET","POP-CORE":"POP","AGG-CAMPUS":"AGG","EDGE-SCHOOL":"SCH","EDGE-HOSTEL":"HST"};
+// bend offsets separate the parallel fibres that join the same two sites
+const BEND={"L1-POP-AGG":-30,"B1-POP-AGG":30,"U1-POP-NET":-22,"U2-POP-NET":22};
 const $=id=>document.getElementById(id);
 const NS="http://www.w3.org/2000/svg";
 const history={};
-let selected="L1-T1-T2", lastEvent=0, tick=null, status=null;
+let selected="L1-POP-AGG", lastEvent=0, tick=null, status=null;
 
 function el(tag,attrs,text,parent){
   const node=parent&&parent.namespaceURI===NS||["svg","path","circle","text","polyline"].includes(tag)
@@ -146,7 +178,7 @@ function drawMap(){
     }
     el("path",{d,class:"hit","data-link":link.link_id},null,map);
     // Label the curve midpoint; the dashed cross-links are labelled off-centre so they do not collide.
-    const t=link.link_id==="L5-T1-T4"?.5:link.link_id==="L2-T2-T3"?.45:.5, u=1-t;
+    const t=link.link_id==="L5-POP-HST"?.5:link.link_id==="L2-AGG-SCH"?.45:.5, u=1-t;
     labels.push([u*u*x1+2*u*t*cx+t*t*x2, u*u*y1+2*u*t*cy+t*t*y2, `${link.link_id.slice(0,2)} ${link.status} ${Math.round(link.utilization_pct)}%`]);
   }
   for(const [x,y,s] of labels) el("text",{x,y},s,map);
@@ -154,8 +186,9 @@ function drawMap(){
   for(const name of tick.topology.nodes){
     const [x,y]=NODES[name];
     el("circle",{cx:x,cy:y,r:26,fill:"#0d141f","stroke-width":3,stroke:dead.includes(name)?"var(--CUT)":"#5b7394"},null,map);
-    el("text",{x,y:y+4},name.split("-")[0],map);
-    el("text",{x,y:y+42},name.split("-")[1]+(dead.includes(name)?" (DARK)":""),map);
+    el("text",{x,y:y+4},SHORT[name],map);
+    const label=status&&status.labels?status.labels.nodes[name]:name;
+    el("text",{x,y:y+42},label+(dead.includes(name)?" (DARK)":""),map);
   }
 }
 
@@ -179,6 +212,24 @@ function drawGauges(){
   gauge("Utilisation",l.utilization_pct.toFixed(0)+" %",l.utilization_pct,l.utilization_pct>90?"CONGESTED":"HEALTHY");
 }
 
+function drawVerdict(){
+  const v=status.verdict, box=$("verdict");
+  box.className="verdict "+v.level;
+  $("v-head").textContent=v.headline;
+  $("v-act").textContent=v.action;
+  $("v-conf").textContent=v.tier==="NONE"?"":`${Math.round(v.confidence*100)}% sure · ${({ACT:"acting on its own",ASK:"asking a person",NOTIFY:"ticket only"})[v.tier]}`;
+  $("v-conf").style.display=v.tier==="NONE"?"none":"";
+  const why=$("v-why"); why.replaceChildren();
+  for(const line of v.why) el("li",{},line,why);
+  const box2=$("approvals"); box2.replaceChildren();
+  for(const a of status.approvals){
+    const row=el("div",{class:"ap"},null,box2);
+    el("span",{},`${a.id}: ${a.tool.replaceAll("_"," ")} on ${a.target}. ${a.reason}`,row);
+    el("button",{class:"go","data-approve":a.id},"Approve",row);
+    el("button",{"data-dismiss":a.id},"Dismiss",row);
+  }
+}
+
 function spark(id,values,max,colour){
   const points=values.map((v,i)=>`${i*5},${42-Math.min(v,max)/max*40}`).join(" ");
   $(id).replaceChildren();
@@ -197,6 +248,17 @@ function drawStatus(){
   $("k-actions").textContent=s.actions;
   $("k-blocked").textContent=s.blocked;
   $("k-rollbacks").textContent=s.rollbacks;
+  $("k-held").textContent=s.proposed;
+  drawVerdict();
+  $("freeze").textContent="Change freeze: "+(status.freeze?"ON":"off");
+  $("freeze").classList.toggle("on",status.freeze);
+  const audit=$("audit"); audit.replaceChildren();
+  for(const a of [...status.audit].reverse()){
+    const who=a.approved_by==="human"?" [human OK]":"";
+    const why=a.cause&&a.cause!=="HEALTHY"?` | ${a.cause} ${Math.round((a.confidence||0)*100)}%`:"";
+    const twin=a.rehearsal?` | twin ${a.rehearsal.loss_pct}%`:"";
+    el("div",{class:a.decision==="BLOCKED"?"blocked":a.decision==="PROPOSED"?"warn":"ok"},`${String(a.tick).padStart(4," ")}s ${a.decision.padEnd(8)} ${a.tool} ${a.target||""}${why}${twin}${who}`,audit);
+  }
   $("site").textContent=status.service.dead_nodes.length?`- site dark: ${status.service.dead_nodes.join(", ")}`:"";
 
   const log=$("log"), fresh=status.events.filter(e=>e.id>lastEvent);
@@ -233,10 +295,20 @@ async function poll(){
 }
 
 $("map").addEventListener("click",e=>{if(e.target.dataset.link){selected=e.target.dataset.link;poll();}});
+$("why-btn").addEventListener("click",()=>{
+  const open=$("v-why").hidden; $("v-why").hidden=!open; $("why-btn").setAttribute("aria-expanded",String(open));
+});
+const post=(url,body)=>fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+$("approvals").addEventListener("click",async e=>{
+  const id=e.target.dataset.approve||e.target.dataset.dismiss;
+  if(!id) return;
+  await post(e.target.dataset.approve?"/api/approve":"/api/dismiss",{id}); poll();
+});
 document.querySelector(".bar").addEventListener("click",async e=>{
-  const fault=e.target.dataset.fault;
+  let fault=e.target.dataset.fault;
   if(!fault) return;
-  await fetch("/api/inject",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fault})});
+  if(fault==="freeze_toggle") fault=status&&status.freeze?"freeze_off":"freeze_on";
+  await post("/api/inject",{fault});
   if(fault==="reset"){for(const k in history) delete history[k]; $("log").replaceChildren();}
   poll();
 });

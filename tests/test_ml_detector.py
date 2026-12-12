@@ -5,8 +5,8 @@ from guardrails import Guardrails
 from main import App
 from ml_detector import OpticalMLDetector
 
-L1 = "L1-T1-T2"
-T4_LINKS = {"L3-T2-T4", "L4-T3-T4", "L5-T1-T4"}
+L1 = "L1-POP-AGG"
+HOSTEL_LINKS = {"L3-AGG-HST", "L4-SCH-HST", "L5-POP-HST"}
 
 
 def flags(faults, ticks=20, agent=None):
@@ -27,9 +27,9 @@ def flags(faults, ticks=20, agent=None):
     ([("snap", None)], {f"{L1}: FIBER_CUT"}),
     ([("bend", None)], {f"{L1}: BEND_GRAY_FAILURE"}),
     ([("flood", None)], {f"{L1}: CONGESTION_SURGE"}),
-    ([("node_down", None)], {f"{link}: NODE_POWER_FAILURE" for link in T4_LINKS}),
-    ([("node_down", "T3-EAST")], {"L2-T2-T3: NODE_POWER_FAILURE", "L4-T3-T4: NODE_POWER_FAILURE"}),
-    ([("brownout", None), ("snap", None)], {f"{L1}: FIBER_CUT", "B1-T1-T2: BEND_GRAY_FAILURE"}),
+    ([("node_down", None)], {f"{link}: NODE_POWER_FAILURE" for link in HOSTEL_LINKS}),
+    ([("node_down", "EDGE-SCHOOL")], {"L2-AGG-SCH: NODE_POWER_FAILURE", "L4-SCH-HST: NODE_POWER_FAILURE"}),
+    ([("brownout", None), ("snap", None)], {f"{L1}: FIBER_CUT", "B1-POP-AGG: BEND_GRAY_FAILURE"}),
 ])
 def test_labels_match_simulator_faults_and_are_logged_once(faults, expected):
     pytest.importorskip("xgboost")

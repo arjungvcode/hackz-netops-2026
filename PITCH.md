@@ -20,7 +20,11 @@ Press **Reset** between steps. Wait for the log to show "Fix confirmed" before t
 | 4 | Saturate Backup, then Snap Fiber | "The obvious fix would overload the backup. It sheds bulk traffic first, then moves." | log order: QoS before reroute |
 | 5 | Sabotage Backup, then Bend Cable | "The backup looks fine until you use it. Watch: it checks its own work, **rolls back**, and finds another path." | ROLLED BACK line |
 | 6 | Unsafe AI Proposal | "What if the AI hallucinates? It can only ask. Python decides." | red BLOCKED lines |
-| 7 | Tower Power Fail | "Three fibres go dark. Not three splicing crews: one power crew." | single work order |
+| 7 | Site Power Fail | "Three fibres go dark. Not three splicing crews: one power crew." | single work order |
+| 7a | Cut Conduit | "Two fibres in one duct die together. One crew to the duct, and it skips the backup that shares it." | CONDUIT_CUT order |
+| 7b | Provider Outage | "Our light is perfect, the internet is gone. That is the provider's fault: fail over, open a ticket, no truck." | UPSTREAM_OUTAGE order |
+| 7c | Odd Sensor | "One reading looks bad, packets are fine. It will not move traffic on one signal. A person decides." | Approve button, audit trail |
+| 7d | Failing Laser | "It warned us before it failed, and the fix is a module swap, not a splicing crew." | EARLY_WARNING then FAILING_LASER |
 | 8 | Chaos (offer to a judge) | "Pick any moment. These faults are random, and the seed is logged so we can replay it." | seed in log |
 
 If time is short, do 2, 3, 5, 6.
@@ -59,7 +63,7 @@ optical diagnostics and streaming telemetry, and a control adapter behind the sa
 tested either."
 
 **"You're sending network data to a cloud AI?"**
-"Tower and link names are replaced with NODE_01 and SPAN_01 first; the panel shows exactly what is sent, and a test checks
+"Site and link names are replaced with NODE_01 and SPAN_01 first; the panel shows exactly what is sent, and a test checks
 that no real name gets through. The shape of the network and its readings are still sent. With no keys, nothing leaves the machine."
 
 **"What happens if the Wi-Fi drops now?"**
@@ -72,6 +76,13 @@ that no real name gets through. The shape of the network and its readings are st
 - **CRC / bit errors** climb sharply as receive power nears the receiver's sensitivity limit, while the link still says "up".
 - **Queueing (M/M/1):** time waiting in queue is `ρ / (μ − λ)`; total time in the system is `1 / (μ − λ)`. Both grow
   hyperbolically as utilisation ρ approaches 1. Not "exponentially".
+
+## New judge answers
+**"How is this different from a threshold script?"** `python3 baseline.py`: on a surge or a cut conduit the plain bot leaves
+28% to 100% loss in simulation; ours ends under 1%, and sends no crew for faults that need none.
+**"Why not just let the AI act?"** "Confidence comes from independent readings, not the model's own word. One signal asks a
+person; two agree and it acts. A change freeze makes everything ask."
+**"What standards?"** Say "in the style of" and point at docs/STANDARDS.md. Never say certified or compliant.
 
 ## Don't say
 - "XGBoost scores 100%". That is on synthetic data we generated to match our own simulator, not on real fibre.
