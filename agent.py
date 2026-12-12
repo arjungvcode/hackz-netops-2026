@@ -25,6 +25,8 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DEBOUNCE_TICKS = 2  # one bad sample is noise, two in a row is an incident
 MAX_TOOL_ROUNDS = 6
 LIVE_DEADLINE_S = 8.0  # after this the offline rules finish the job
+HF_TIMEOUT_S = float(os.environ.get("HF_TIMEOUT_S", "6"))  # a cold-starting endpoint must not hold the rules back
+HF_TOOLS = ("reroute_traffic", "apply_qos_policy", "dispatch_field_alert")
 
 Step = Tuple[str, dict]
 
@@ -227,6 +229,14 @@ SYSTEM_PROMPT = (
     "adapt. Finish with a one-sentence diagnosis."
 )
 
+# The fine-tuned reasoner gets the health snapshot in the prompt (the same data get_topology_health returns)
+# and answers with its tool calls as JSON, so one request replaces the tool-calling loop.
+HF_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    " The topology health snapshot is already given, so do not call get_topology_health. Reply with only JSON: "
+    '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}, in the order to run them. '
+    'Use an empty list when no action is needed.'
+)
+
 
 def gemini_from_env() -> Optional[Callable[[str], str]]:
     key = os.environ.get("GEMINI_API_KEY")
@@ -248,6 +258,58 @@ def gemini_from_env() -> Optional[Callable[[str], str]]:
     return ask
 
 
+def hf_reasoner_from_env() -> Optional[Callable[[str, str], str]]:
+    """The fine-tuned model on Hugging Face: ask(system, user) -> reply text, or None when no URL is set.
+
+    HF_ENDPOINT_URL is an Inference Endpoint (vLLM or TGI, OpenAI-style chat) or a Gradio Space (*.hf.space).
+    HF_TOKEN is sent as a bearer token when set. Any error propagates: the agent falls back to its rules.
+    """
+    url = os.environ.get("HF_ENDPOINT_URL", "").strip().rstrip("/")
+    if not url:
+        return None
+    token = os.environ.get("HF_TOKEN", "").strip()
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+
+    def send(target: str, body: Optional[dict] = None) -> bytes:
+        request = urllib.request.Request(
+            target, data=None if body is None else json.dumps(body).encode(), headers=headers)
+        with urllib.request.urlopen(request, timeout=HF_TIMEOUT_S) as response:
+            return response.read()
+
+    def ask(system: str, user: str) -> str:
+        if ".hf.space" in url:  # Gradio: queue a call, then read its event stream
+            event = json.loads(send(f"{url}/gradio_api/call/chat", {"data": [system, user]}))["event_id"]
+            for block in send(f"{url}/gradio_api/call/chat/{event}").decode().split("\n\n"):
+                lines = block.strip().splitlines()
+                if len(lines) == 2 and lines[0] == "event: complete":
+                    return json.loads(lines[1][len("data: "):])[0]
+                if lines and lines[0] == "event: error":
+                    raise RuntimeError("space error")
+            raise RuntimeError("space returned no result")
+        target = url if url.endswith("/chat/completions") else url + "/v1/chat/completions"
+        reply = json.loads(send(target, {
+            "model": os.environ.get("HF_MODEL", "netops-qwen3-8b"),
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "max_tokens": 1500, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }))
+        return reply["choices"][0]["message"]["content"]
+
+    return ask
+
+
+def parse_tool_calls(text: str) -> List[Step]:
+    """Pull [(tool, arguments)] out of a model reply. Raises ValueError on anything that is not that shape."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON in reply")
+    calls = json.loads(text[start:end + 1]).get("tool_calls")
+    if not isinstance(calls, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("arguments"), dict) for c in calls):
+        raise ValueError("bad tool_calls")
+    return [(c["name"], c["arguments"]) for c in calls]
+
+
 def claude_from_env():
     if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         return None
@@ -262,15 +324,16 @@ def claude_from_env():
 
 
 class Agent:
-    def __init__(self, guard: Guardrails, gemini: Optional[Callable] = None, claude: Any = None) -> None:
-        self.guard, self.gemini, self.claude = guard, gemini, claude
+    def __init__(self, guard: Guardrails, gemini: Optional[Callable] = None, claude: Any = None,
+                 hf: Optional[Callable[[str, str], str]] = None) -> None:
+        self.guard, self.gemini, self.claude, self.hf = guard, gemini, claude, hf
         self.deadline_s = LIVE_DEADLINE_S
         self.ml_detector = OpticalMLDetector()
         self.reset()
 
     @property
     def mode(self) -> str:
-        names = [n for n, on in (("Gemini", self.gemini), ("Claude", self.claude)) if on]
+        names = [n for n, on in (("Gemini", self.gemini), ("Claude", self.claude), ("HF fine-tune", self.hf)) if on]
         return "LIVE: " + " + ".join(names) if names else "OFFLINE rules"
 
     def reset(self) -> None:
@@ -308,7 +371,13 @@ class Agent:
         self.guard.log("GATE", f"Threshold breach held {DEBOUNCE_TICKS}s: {names}", "warn")
         self.last_outbound = scrub({"tick": tick["tick"], "anomalous_links": bad})
         self._triage()
-        if self.claude:
+        if self.hf:  # the fine-tuned model takes the Tier-2 slot when configured
+            try:
+                self._hf_run()
+            except Exception as error:  # timeout, cold start, bad JSON: the rules below finish the job
+                self.stats["fallbacks"] += 1
+                self.guard.log("HF", f"Fine-tuned model unavailable ({type(error).__name__}). Using offline rules.", "warn")
+        elif self.claude:
             try:
                 self._claude_loop()
             except Exception as error:  # a live demo must survive any API failure
@@ -409,6 +478,20 @@ class Agent:
         except Exception as error:
             self.stats["fallbacks"] += 1
             self.guard.log("TIER1", f"Gemini unavailable ({type(error).__name__}). Continuing.", "warn")
+
+    def _hf_run(self) -> None:
+        """One request: scrubbed health in, tool calls out. Every call still goes through the guardrails."""
+        health = json.dumps(scrub(self.guard.get_topology_health()), separators=(",", ":"), sort_keys=True)
+        self.stats["model_calls"] += 1
+        calls = parse_tool_calls(self.hf(HF_SYSTEM_PROMPT, "Topology health:\n" + health))
+        for name, args in calls:
+            if name not in HF_TOOLS:
+                self.guard.log("HF", f"Ignored unknown tool {name!r} from the model.", "warn")
+                continue
+            try:
+                self._call("HF", name, unscrub(args))
+            except TypeError as error:  # wrong argument names: the guardrails never see the call
+                self.guard.log("HF", f"Ignored malformed call to {name}: {error}", "warn")
 
     def _claude_loop(self) -> None:
         messages: list = [{"role": "user", "content": "Anomaly detected:\n" + json.dumps(self.last_outbound)}]
