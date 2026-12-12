@@ -21,6 +21,6 @@ You are a **principal NetOps systems architect and full-stack product engineer**
 
 ## 3. "100x Better" Quality Standard
 - **Zero Stubs or Placeholders:** Every button, API endpoint, AI tool call, guardrail check, and fault state must run real end-to-end logic.
-- **NOC-Grade Dashboard Polish:** Build a sleek dark-mode Network Operations Center UI with 1-second live telemetry polling, interactive 4-tower topology graph, $T_x/R_x$ dBm & CRC error gauges, live Tier-1 (Gemini Flash) -> Tier-2 (Claude) reasoning & tool-call stream, plain-English RCA field dispatch cards, and interactive fault triggers (`Snap Fiber`, `Bend Cable`, `Flood Traffic`, `Reset`).
+- **NOC-Grade Dashboard Polish:** Build a sleek dark-mode Network Operations Center UI with 1-second live telemetry polling, interactive ISP topology graph (POP, aggregation, customer edges, upstream), $T_x/R_x$ dBm & CRC error gauges, live Tier-1 (Gemini Flash) -> Tier-2 (Claude) reasoning & tool-call stream, plain-English RCA field dispatch cards, and interactive fault triggers (`Snap Fiber`, `Bend Cable`, `Flood Traffic`, `Reset`).
 - **Demo-Proof Offline Resilience:** Include deterministic local fallback simulation responses so live judge demos never stall or crash if external APIs or venue Wi-Fi drop.
 - **Scenario Verification:** Maintain and run automated tests proving all 4 mandatory judge scenarios (`Clean Fiber Snap`, `Traffic Surge Only`, `Degraded/Bent Fiber`, `Saturated Backup`) recover cleanly with zero route flapping.

@@ -11,7 +11,7 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
   "timestamp": "2026-12-10T19:54:00Z",
   "tick": 104,
   "topology": {
-    "nodes": ["POP-CORE", "AGG-CAMPUS", "EDGE-SCHOOL", "EDGE-HOSTEL"],
+    "nodes": ["POP-CORE", "AGG-CAMPUS", "EDGE-SCHOOL", "EDGE-HOSTEL", "UPSTREAM"],
     "links": [
       {
         "link_id": "L1-POP-AGG",
@@ -38,7 +38,7 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 ## 3. Four-Track Module Specifications
 1. **Track 1 — Optical Topology Simulator (`simulator.py`):**
-   - ISP optical graph (POP, campus aggregation, school and hostel edges, upstream provider) (`POP-CORE`, `AGG-CAMPUS`, `EDGE-SCHOOL`, `EDGE-HOSTEL`) with primary and backup fiber links.
+   - ISP optical graph (`POP-CORE`, `AGG-CAMPUS`, `EDGE-SCHOOL`, `EDGE-HOSTEL`, plus the external `UPSTREAM` provider) with primary and backup links. Target: small ISPs, campuses, schools and small industries. Carrier networks are out of scope.
    - 1-second continuous telemetry loop outputting valid JSON snapshots.
    - Deterministic fault-state physics:
      - **Healthy Baseline:** $T_x \approx -1.5\text{ dBm}$, $R_x \approx -3.0\text{ dBm}$, negligible CRC errors, $<0.05\%$ packet loss.
@@ -73,7 +73,7 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 
 ## 3A. Hybrid Decisions (Dec 11) — these override anything above that conflicts
 - **Source of truth:** this PRD and the locked schema. Ideas from the execution handbook are added only as listed here.
-- **Mesh:** `L1-POP-AGG` (primary), `B1-POP-AGG` (backup), `L2-AGG-SCH`, `L3-AGG-HST` (primary), `L4-SCH-HST`, `L5-POP-HST` (backup). Every span has an alternate path.
+- **Mesh:** `L1-POP-AGG` (primary), `B1-POP-AGG` (backup), `L2-AGG-SCH`, `L3-AGG-HST` (primary), `L4-SCH-HST`, `L5-POP-HST` (backup), `U1-POP-NET` (primary transit), `U2-POP-NET` (backup transit). Every span has an alternate path. `L1` and `B1` share conduit `CONDUIT-A` (shared-risk group).
 - **Funnel:** Stage 0 local Python gate (healthy ticks cost nothing) → Tier 1 Gemini Flash (`gemini-3.5-flash-lite`; 2.5 Flash shut down Dec 1) → Tier 2 Claude (`claude-opus-5-5`) → offline rules if any call fails or no key is set.
 - **Capacity gate:** projected load on every backup hop must be `< 90%`, using the load actually moved. Above that, QoS bulk shedding must be applied first.
 - **Never reroute congestion:** a span with healthy optics is never rerouted.
@@ -81,7 +81,11 @@ Every 1-second tick from `simulator.py` must conform to this exact contract acro
 - **Anti-flapping:** max 2 mutations per link per incident; a failed path is never retried; primary is restored only after 15 healthy ticks.
 - **Privacy:** site and link names are replaced with `NODE_nn` / `SPAN_nn` before any cloud call.
 - **Extra demo faults:** site power failure (correlated into one work order), sabotaged backup (forces rollback), random compound "chaos", unsafe-AI-proposal refusal.
-- **Out of scope:** sector profiles, terminal console, random telemetry noise.
+- **ISP faults (added Dec 12):** conduit cut, provider outage (healthy light, packets lost), uplink DDoS, failing laser, dirty connector, flapping link, odd sensor reading. Extra schema fault types: `OPTICS_AGING`, `CONNECTOR_DIRTY`, `TRANSIT_OUTAGE`, `LINK_FLAPPING`, `SENSOR_DRIFT`.
+- **Evidence ladder (`confidence.py`):** confidence is computed from independent readings. Two or more agree: act. One: a human approves (`/api/approve`, `/api/dismiss`). Early warning: ticket only.
+- **Change control:** rehearsal on a copy of the simulator before each reroute, change freeze, network-wide change budget (10 per 60 s), probe-based verification, append-only audit trail.
+- **Optional noise:** `python3 main.py --noise 0.3` adds measurement noise to receive power. Off by default so the judge scenarios stay deterministic.
+- **Out of scope:** sector profiles, terminal console, real hardware, carrier networks, pre-FEC / Q-margin / OSNR (planned optional signals).
 
 ## 4. Execution Gates & Definition of Done
 - **Phase 1 — 40% Foundation Gate (Target: Dec 11, 10:00 PM Checkpoint):**
